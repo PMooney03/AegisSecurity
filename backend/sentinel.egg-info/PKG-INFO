@@ -1,0 +1,23 @@
+Metadata-Version: 2.4
+Name: sentinel
+Version: 0.1.0
+Summary: SENTINEL security intelligence platform
+Requires-Python: >=3.12
+Requires-Dist: fastapi>=0.115.6
+Requires-Dist: uvicorn[standard]>=0.34.0
+Requires-Dist: sqlalchemy>=2.0.36
+Requires-Dist: alembic>=1.14.0
+Requires-Dist: psycopg[binary]>=3.2.3
+Requires-Dist: pydantic>=2.10.4
+Requires-Dist: pydantic-settings>=2.7.0
+Requires-Dist: argon2-cffi>=23.1.0
+Requires-Dist: watchdog>=6.0.0
+Requires-Dist: python-multipart>=0.0.20
+Requires-Dist: reportlab>=4.2.5
+Requires-Dist: httpx>=0.28.1
+Requires-Dist: prometheus-client>=0.21.1
+Requires-Dist: pycdlib>=1.14.0
+Requires-Dist: psutil>=6.1.1
+Provides-Extra: dev
+Requires-Dist: pytest>=8.3.4; extra == "dev"
+Requires-Dist: pytest-asyncio>=0.25.0; extra == "dev"

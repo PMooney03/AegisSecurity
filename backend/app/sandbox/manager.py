@@ -1,0 +1,298 @@
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from app.core.redact import redact_text
+
+
+class ExportFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    scanner_name: str = Field(max_length=64)
+    scanner_version: str = Field(max_length=80)
+    rule_id: str = Field(max_length=128)
+    category: str = Field(max_length=64)
+    title: str = Field(max_length=240)
+    description: str = Field(max_length=4000)
+    severity: Literal["informational", "low", "medium", "high", "critical"]
+    confidence: Literal["hypothesis", "potential", "confirmed"]
+    affected_file: str = Field(max_length=255)
+    line_number: int | None = None
+    evidence: str = Field(default="", max_length=500)
+    impact: str = Field(default="", max_length=1000)
+    remediation: str = Field(default="", max_length=1000)
+
+
+class ExportDocument(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    evidence_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    findings: list[ExportFinding] = Field(default_factory=list, max_length=500)
+    errors: list[str] = Field(default_factory=list, max_length=50)
+
+
+@dataclass
+class ControlResult:
+    name: str
+    status: str
+    detail: str
+    mandatory: bool = True
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "status": self.status, "detail": self.detail, "mandatory": self.mandatory}
+
+
+@dataclass
+class PreflightReport:
+    available: bool
+    passed: bool
+    controls: list[ControlResult] = field(default_factory=list)
+    checked_at: str = ""
+
+    def as_dict(self) -> dict:
+        return {
+            "available": self.available,
+            "passed": self.passed,
+            "checked_at": self.checked_at,
+            "controls": [item.as_dict() for item in self.controls],
+        }
+
+
+def parse_machinereadable(text: str) -> dict[str, str]:
+    data: dict[str, str] = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        data[key.strip()] = value.strip().strip('"')
+    return data
+
+
+def evaluate_machine_info(info: dict[str, str], vm_name: str, snapshot_recorded: bool) -> list[ControlResult]:
+    controls: list[ControlResult] = []
+    present = info.get("name", "") == vm_name or bool(info.get("name"))
+    controls.append(ControlResult("Virtual machine present", "pass" if info.get("name") else "fail", info.get("name") or "VM was not found"))
+    snapshot_names = [value for key, value in info.items() if key.startswith("SnapshotName")]
+    current = info.get("CurrentSnapshotName", "")
+    clean = "clean" in snapshot_names or current == "clean"
+    controls.append(
+        ControlResult(
+            "Clean snapshot",
+            "pass" if clean else "fail",
+            current or ", ".join(snapshot_names) or "No snapshot named clean",
+        )
+    )
+    controls.append(
+        ControlResult(
+            "Snapshot identity recorded",
+            "pass" if snapshot_recorded else "fail",
+            "A clean snapshot UUID has been recorded" if snapshot_recorded else "Run the isolate script and record the snapshot UUID",
+        )
+    )
+    nic_values = [info.get(f"nic{index}", "none") for index in range(1, 9) if f"nic{index}" in info or index <= 4]
+    nic_bad = [value for value in nic_values if value and value != "none"]
+    controls.append(
+        ControlResult(
+            "Network isolation",
+            "pass" if not nic_bad else "fail",
+            "No adapters" if not nic_bad else "Connected adapters: " + ", ".join(nic_bad),
+        )
+    )
+    shares = [value for key, value in info.items() if key.startswith("SharedFolderName") and value]
+    controls.append(ControlResult("No shared folders", "pass" if not shares else "fail", "None" if not shares else ", ".join(shares)))
+    clipboard = info.get("clipboard", info.get("ClipboardMode", "disabled"))
+    controls.append(ControlResult("Clipboard disabled", "pass" if clipboard in {"disabled", "0"} else "fail", clipboard or "unknown"))
+    drag = info.get("draganddrop", info.get("DragAndDrop", "disabled"))
+    controls.append(ControlResult("Drag and drop disabled", "pass" if drag in {"disabled", "0"} else "fail", drag or "unknown"))
+    usb = info.get("usb", "off")
+    controls.append(ControlResult("USB disabled", "pass" if usb in {"off", "disabled", "0"} else "fail", usb or "unknown"))
+    if not present and not info:
+        for control in controls:
+            if control.name != "Virtual machine present":
+                control.status = "not_tested"
+                control.detail = "Not tested because the virtual machine was not found"
+    return controls
+
+
+class SandboxManager:
+    def __init__(self, vm_name: str, data_dir: Path, runner=None):
+        self.vm_name = vm_name
+        self.data_dir = data_dir
+        self.runner = runner or _default_runner
+
+    def preflight(self) -> PreflightReport:
+        checked = datetime.now(timezone.utc).isoformat()
+        if shutil.which("VBoxManage") is None and self.runner is _default_runner:
+            return PreflightReport(
+                False,
+                False,
+                [ControlResult("VirtualBox available", "fail", "VBoxManage is not on PATH")],
+                checked,
+            )
+        code, output, error = self.runner(["VBoxManage", "showvminfo", self.vm_name, "--machinereadable"])
+        if code != 0:
+            return PreflightReport(
+                False,
+                False,
+                [ControlResult("Virtual machine present", "fail", redact_text(error or output)[:300] or "VM lookup failed")],
+                checked,
+            )
+        info = parse_machinereadable(output)
+        recorded = (self.data_dir / "sandbox" / "clean-snapshot.json").exists()
+        controls = evaluate_machine_info(info, self.vm_name, recorded)
+        passed = all(item.status == "pass" for item in controls if item.mandatory)
+        return PreflightReport(True, passed, controls, checked)
+
+    def build_iso(self, filename: str, content: bytes) -> bytes:
+        import pycdlib
+
+        iso = pycdlib.PyCdlib()
+        iso.new(joliet=3)
+        iso.add_fp(io.BytesIO(content), len(content), "/EVIDENCE.BIN;1", joliet_path="/evidence.bin")
+        meta = json.dumps({"filename": Path(filename).name, "size": len(content)}).encode("utf-8")
+        iso.add_fp(io.BytesIO(meta), len(meta), "/META.TXT;1", joliet_path="/meta.json")
+        out = io.BytesIO()
+        iso.write_fp(out)
+        iso.close()
+        return out.getvalue()
+
+
+    def _sata_controller(self) -> str | None:
+        code, output, _error = self.runner(["VBoxManage", "showvminfo", self.vm_name, "--machinereadable"])
+        if code != 0:
+            return None
+        info = parse_machinereadable(output)
+        for key, value in info.items():
+            if key.startswith("storagecontrollername") and "sata" in value.lower():
+                return value
+        return None
+
+    def analyse(self, iso_path: Path) -> tuple[bool, str, bytes | None]:
+        password = self.data_dir / "sandbox" / "guest.pass"
+        if not password.exists():
+            return (
+                False,
+                "Guest export channel is not configured. Provision the analysis VM and store its export password in data/sandbox/guest.pass on the host.",
+                None,
+            )
+        restored, detail = self.restore()
+        if not restored:
+            return False, detail, None
+        controller = self._sata_controller()
+        if controller is None:
+            self.restore()
+            return False, "The analysis VM has no SATA controller for the evidence disc", None
+        self.runner(
+            ["VBoxManage", "storageattach", self.vm_name, "--storagectl", controller, "--port", "1", "--medium", "none"]
+        )
+        code, output, error = self.runner(
+            [
+                "VBoxManage",
+                "storageattach",
+                self.vm_name,
+                "--storagectl",
+                controller,
+                "--port",
+                "1",
+                "--type",
+                "dvddrive",
+                "--medium",
+                str(iso_path),
+            ]
+        )
+        if code != 0:
+            self.restore()
+            return False, redact_text(error or output)[:400] or "Could not attach the evidence ISO", None
+        code, output, error = self.runner(["VBoxManage", "startvm", self.vm_name, "--type", "headless"])
+        if code != 0:
+            self.restore()
+            return False, redact_text(error or output)[:400] or "Could not start the analysis VM", None
+        out_dir = self.data_dir / "sandbox" / "inbox" / iso_path.stem
+        out_dir.mkdir(parents=True, exist_ok=True)
+        exported = out_dir / "findings.json"
+        payload: bytes | None = None
+        detail = "The sandbox did not return a findings export"
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if exported.exists():
+                exported.unlink()
+            code, output, error = self.runner(
+                [
+                    "VBoxManage",
+                    "guestcontrol",
+                    self.vm_name,
+                    "copyfrom",
+                    "--username",
+                    "sentinel",
+                    "--passwordfile",
+                    str(password),
+                    "/opt/sentinel/outbox/findings.json",
+                    str(exported),
+                ]
+            )
+            if code == 0 and exported.exists() and _export_ready(exported):
+                payload = exported.read_bytes()
+                detail = "Export collected and the clean snapshot was restored"
+                break
+            detail = redact_text(error or output)[:400] or detail
+            time.sleep(5)
+        restored, restore_detail = self.restore()
+        if payload is None:
+            return False, detail, None
+        if not restored:
+            return False, restore_detail, payload
+        return True, detail, payload
+
+    def restore(self) -> tuple[bool, str]:
+        self.runner(["VBoxManage", "controlvm", self.vm_name, "poweroff"])
+        last = "Snapshot restore failed"
+        for _attempt in range(8):
+            code, output, error = self.runner(["VBoxManage", "snapshot", self.vm_name, "restore", "clean"])
+            if code == 0:
+                return True, "Clean snapshot restored"
+            last = redact_text(error or output)[:400] or last
+            time.sleep(2)
+        return False, last
+
+
+def _export_ready(path: Path) -> bool:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return False
+    digest = str(document.get("evidence_sha256", ""))
+    return len(digest) == 64 and set(digest) != {"0"}
+
+
+def validate_export(payload: bytes) -> ExportDocument:
+    if len(payload) > 5_000_000:
+        raise ValueError("Sandbox export exceeds the size limit")
+    if b"\x00" in payload:
+        raise ValueError("Sandbox export contains binary content")
+    try:
+        document = ExportDocument.model_validate_json(payload)
+    except ValidationError as exc:
+        raise ValueError("Sandbox export failed schema validation") from exc
+    for finding in document.findings:
+        finding.evidence = redact_text(finding.evidence)
+        finding.description = redact_text(finding.description)
+    return document
+
+
+def _default_runner(args: list[str]) -> tuple[int, str, str]:
+    if shutil.which(args[0]) is None:
+        return 127, "", f"{args[0]} is not on PATH"
+    try:
+        completed = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", exc.__class__.__name__
+    return completed.returncode, completed.stdout, completed.stderr

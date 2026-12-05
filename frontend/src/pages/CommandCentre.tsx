@@ -1,0 +1,126 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { CheckCircle2, MinusCircle, XCircle } from "lucide-react";
+import { Link } from "react-router-dom";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { api } from "../services/api";
+import { compactCount, controlLabel, filesAnalysed } from "../utilities/format";
+
+type Control = { name: string; status: string; detail: string };
+type Dashboard = {
+  files_analysed: number;
+  active_findings: number;
+  critical_alerts: number;
+  integrity_events: number;
+  investigations: number;
+  open_incidents: number;
+  include_synthetic: boolean;
+  database_backend: string;
+  trend: { label: string; findings: number; critical: number }[];
+  recent_events: { title: string; reference: string; severity: string; kind: string }[];
+  sandbox: { passed: boolean; available: boolean; controls: Control[] };
+  scanners: { name: string; available: boolean; detail: string }[];
+};
+
+const severityClass: Record<string, string> = {
+  CRITICAL: "text-critical",
+  HIGH: "text-amber",
+  MEDIUM: "text-amber",
+  LOW: "text-teal",
+  INFORMATIONAL: "text-muted",
+};
+
+export function CommandCentre() {
+  const [includeSynthetic, setIncludeSynthetic] = useState(false);
+  const query = useQuery({
+    queryKey: ["dashboard", includeSynthetic],
+    queryFn: () => api<Dashboard>(`/api/dashboard?include_synthetic=${includeSynthetic}`),
+    refetchInterval: 15000,
+  });
+  if (query.isLoading) return <p className="text-muted">Loading operational data…</p>;
+  if (query.isError) return <p className="text-critical">Command Centre could not reach the API.</p>;
+  const data = query.data!;
+  const cards = [
+    ["FILES ANALYSED", filesAnalysed(data.files_analysed), "text-white"],
+    ["ACTIVE FINDINGS", compactCount(data.active_findings), "text-amber"],
+    ["CRITICAL ALERTS", compactCount(data.critical_alerts), "text-critical"],
+    ["INTEGRITY EVENTS", compactCount(data.integrity_events), "text-teal"],
+  ];
+  return (
+    <div className="space-y-5">
+      <div>
+        <h1 className="text-2xl font-medium">Command Centre</h1>
+        <p className="text-sm text-muted">Security operations overview</p>
+        <label className="mt-3 flex items-center gap-2 text-xs text-muted">
+          <input type="checkbox" checked={includeSynthetic} onChange={(event) => setIncludeSynthetic(event.target.checked)} />
+          Include synthetic demonstrations in these totals
+        </label>
+        {data.database_backend !== "postgresql" && (
+          <p className="mt-2 text-xs text-amber">Database backend: {data.database_backend}. PostgreSQL is the supported service; this fallback is labelled and not a production deployment.</p>
+        )}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {cards.map(([label, value, color]) => (
+          <section key={label} className="rounded-xl border border-line bg-panel px-5 py-4">
+            <div className="text-[11px] tracking-[0.16em] text-muted">{label}</div>
+            <div className={`mt-2 font-mono text-4xl tabular-nums ${color}`}>{value}</div>
+          </section>
+        ))}
+      </div>
+      <section className="rounded-xl border border-line bg-panel p-4">
+        <h2 className="mb-3 text-sm text-slate-200">Threat detection activity</h2>
+        <div className="h-64">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={data.trend}>
+              <CartesianGrid stroke="#243140" strokeDasharray="3 6" vertical={false} />
+              <XAxis dataKey="label" stroke="#5d6d80" fontSize={11} tickLine={false} axisLine={false} />
+              <YAxis stroke="#5d6d80" fontSize={11} allowDecimals={false} tickLine={false} axisLine={false} />
+              <Tooltip contentStyle={{ background: "#0b1016", border: "1px solid #1c2836" }} />
+              <Line type="monotone" dataKey="findings" stroke="#2ee6c8" strokeWidth={2} dot={false} />
+              <Line type="monotone" dataKey="critical" stroke="#ff4d6a" strokeWidth={2} dot={false} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+        <div className="mt-2 flex gap-4 text-xs text-muted">
+          <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-teal" />Findings</span>
+          <span><i className="mr-2 inline-block h-2 w-2 rounded-full bg-critical" />Critical</span>
+        </div>
+      </section>
+      <section className="rounded-xl border border-line bg-panel">
+        <h2 className="border-b border-line px-4 py-3 text-sm">Recent security events</h2>
+        {data.recent_events.length === 0 && <p className="px-4 py-6 text-sm text-muted">No security events recorded. Counts above stay at zero until an investigation or integrity scan produces them.</p>}
+        {data.recent_events.map((event) => (
+          <Link key={`${event.kind}-${event.reference}-${event.title}`} to={event.kind === "finding" ? `/investigations/${event.reference}` : "/integrity"} className="flex items-center justify-between border-b border-line/70 px-4 py-3 last:border-b-0">
+            <div>
+              <div className="text-sm">{event.title}</div>
+              <div className="font-mono text-xs text-faint">{event.reference}</div>
+            </div>
+            <div className={`text-xs tracking-[0.14em] ${severityClass[event.severity] || "text-muted"}`}>{event.severity}</div>
+          </Link>
+        ))}
+      </section>
+      <section className="rounded-xl border border-[#1c4a3d] bg-[#0c1f1a] p-4">
+        <h2 className="mb-3 text-sm text-teal">Sandbox security controls</h2>
+        <div className="space-y-2">
+          {data.sandbox.controls.map((control) => (
+            <div key={control.name} className="flex items-center justify-between text-sm">
+              <div>
+                <div>{control.name}</div>
+                <div className="text-xs text-faint">{control.detail}</div>
+              </div>
+              <StatusIcon status={control.status} />
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-faint">{data.sandbox.passed ? "All mandatory controls passed this check." : "Untrusted analysis stays blocked until every mandatory control passes."} {data.investigations} real investigation(s), {data.open_incidents} open incident(s).</p>
+      </section>
+      <p className="text-xs text-faint">Scanner modules online: {data.scanners.filter((item) => item.available).map((item) => item.name).join(", ") || "none"}.</p>
+    </div>
+  );
+}
+
+function StatusIcon({ status }: { status: string }) {
+  if (status === "pass") return <span className="inline-flex items-center gap-2 text-xs text-teal"><CheckCircle2 size={16} />{controlLabel(status)}</span>;
+  if (status === "fail") return <span className="inline-flex items-center gap-2 text-xs text-critical"><XCircle size={16} />{controlLabel(status)}</span>;
+  return <span className="inline-flex items-center gap-2 text-xs text-faint"><MinusCircle size={16} />{controlLabel(status)}</span>;
+}

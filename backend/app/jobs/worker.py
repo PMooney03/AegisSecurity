@@ -1,0 +1,70 @@
+from __future__ import annotations
+
+import logging
+import threading
+import time
+
+from sqlalchemy import select
+
+from app.core.config import get_settings
+from app.core.database import session_factory
+from app.models.entities import Job, MonitoredDirectory, utcnow
+from app.sandbox.manager import SandboxManager
+from app.services.platform import keyring, process_sandbox_job, scan_monitored
+
+log = logging.getLogger("sentinel.worker")
+
+
+def worker_loop(stop: threading.Event) -> None:
+    last_scan = 0.0
+    while not stop.is_set():
+        try:
+            _drain_jobs()
+            now = time.time()
+            if now - last_scan > 30:
+                _reconcile()
+                last_scan = now
+        except Exception:
+            log.exception("background task failed")
+        stop.wait(2)
+
+
+def _drain_jobs() -> None:
+    settings = get_settings()
+    keys = keyring(settings)
+    manager = SandboxManager(settings.sandbox_vm, settings.data_dir)
+    with session_factory()() as session:
+        job = session.scalar(select(Job).where(Job.status == "queued").order_by(Job.id).limit(1))
+        if job is None:
+            return
+        job.status = "running"
+        job.started_at = utcnow()
+        session.commit()
+        job_id = job.id
+    with session_factory()() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            return
+        try:
+            if job.kind == "sandbox_analysis":
+                process_sandbox_job(session, job, keys, settings, manager)
+            else:
+                job.status = "failed"
+                job.error = "Unknown job type"
+            session.commit()
+        except Exception:
+            session.rollback()
+            log.exception("job failed")
+
+
+def _reconcile() -> None:
+    settings = get_settings()
+    keys = keyring(settings)
+    with session_factory()() as session:
+        directories = session.scalars(select(MonitoredDirectory).where(MonitoredDirectory.paused.is_(False))).all()
+        for directory in directories:
+            try:
+                scan_monitored(session, None, keys, directory)
+            except ValueError:
+                continue
+        session.commit()

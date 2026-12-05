@@ -1,0 +1,49 @@
+{
+  "dataset": "sentinel-attack-subset",
+  "version": "2026.1",
+  "source": "Curated from MITRE ATT&CK Enterprise technique identifiers. This is a subset, not the full corpus.",
+  "techniques": [
+    {
+      "id": "T1552",
+      "name": "Unsecured Credentials",
+      "tactic": "Credential Access",
+      "url": "https://attack.mitre.org/techniques/T1552/"
+    },
+    {
+      "id": "T1552.001",
+      "name": "Credentials In Files",
+      "tactic": "Credential Access",
+      "url": "https://attack.mitre.org/techniques/T1552/001/"
+    },
+    {
+      "id": "T1059",
+      "name": "Command and Scripting Interpreter",
+      "tactic": "Execution",
+      "url": "https://attack.mitre.org/techniques/T1059/"
+    },
+    {
+      "id": "T1071",
+      "name": "Application Layer Protocol",
+      "tactic": "Command and Control",
+      "url": "https://attack.mitre.org/techniques/T1071/"
+    },
+    {
+      "id": "T1036",
+      "name": "Masquerading",
+      "tactic": "Defense Evasion",
+      "url": "https://attack.mitre.org/techniques/T1036/"
+    },
+    {
+      "id": "T1027",
+      "name": "Obfuscated Files or Information",
+      "tactic": "Defense Evasion",
+      "url": "https://attack.mitre.org/techniques/T1027/"
+    },
+    {
+      "id": "T1195",
+      "name": "Supply Chain Compromise",
+      "tactic": "Initial Access",
+      "url": "https://attack.mitre.org/techniques/T1195/"
+    }
+  ]
+}
