@@ -13,6 +13,16 @@ from sqlalchemy.orm import Session
 from app.audit.chain import GENESIS, event_body, seal, verify_chain, verify_checkpoint, write_checkpoint
 from app.core.config import Settings, get_settings
 from app.core.redact import redact_text
+from app.core.synthetic_mode import (
+    DEMO_FIXTURE_NAME,
+    LABELLED_FIXTURE_NAME,
+    SampleRejected,
+    assert_approved_sample,
+    demo_fixture_bytes,
+    labelled_fixture_bytes,
+    reject_external_url,
+    synthetic_only_enabled,
+)
 from app.core.security import hash_password, load_or_create_key
 from app.correlation.engine import correlate, dedupe
 from app.integrity.engine import (
@@ -263,24 +273,30 @@ def store_bytes(settings: Settings, content: bytes) -> tuple[Path, str]:
 
 
 def run_synthetic(session: Session, user: User, keys: KeyRing, settings: Settings) -> Investigation:
-    content = (
-        "# SENTINEL synthetic fixture. This file is inert and is not executed.\n"
-        "INDICATOR = \"os.system('echo sentinel-synthetic')\"\n"
-        "OTHER = \"Invoke-Expression sentinel-synthetic\"\n"
-        "TOKEN = \"AKIAFAKEFAKEFAKEFAKE\"\n"
-        "ENDPOINT = \"https://updates.example.test/callback\"\n"
-        "ADDRESS = \"203.0.113.50\"\n"
-    ).encode()
+    content = labelled_fixture_bytes()
+    assert_approved_sample(content, settings)
     return _host_analysis(
         session,
         user,
         keys,
         settings,
         content,
-        "synthetic-credential-indicator.py",
+        LABELLED_FIXTURE_NAME,
         origin="synthetic",
         title="Synthetic credential and indicator demonstration",
     )
+
+
+def submit_demo_fixture(session, user, keys, settings, manager: SandboxManager) -> Investigation:
+    content = demo_fixture_bytes()
+    assert_approved_sample(content, settings)
+    return submit_sandbox(session, user, keys, settings, manager, content, DEMO_FIXTURE_NAME)
+
+
+def submit_url(session, user, keys, settings, url: str) -> Investigation:
+    _ = (session, user, keys)
+    reject_external_url(url, settings)
+    raise SampleRejected("External URL intake is not available")
 
 
 def _host_analysis(session, user, keys, settings, content: bytes, filename: str, origin: str, title: str) -> Investigation:
@@ -321,6 +337,7 @@ def _host_analysis(session, user, keys, settings, content: bytes, filename: str,
 
 def submit_sandbox(session, user, keys, settings, manager: SandboxManager, content: bytes, filename: str) -> Investigation:
     filename = safe_filename(filename)
+    assert_approved_sample(content, settings)
     digest = hashlib.sha256(content).hexdigest()
     existing = session.scalar(
         select(Investigation)
@@ -394,7 +411,20 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
         job.status = "failed"
         job.finished_at = utcnow()
         return
+    iso_path = settings.data_dir / "sandbox" / "inbox" / f"{investigation.public_id}.iso"
     try:
+        source = _evidence_path(settings, evidence)
+        content = source.read_bytes()
+        if synthetic_only_enabled(settings):
+            try:
+                assert_approved_sample(content, settings)
+            except SampleRejected as exc:
+                _fail(session, investigation, keys, str(exc))
+                job.status = "failed"
+                job.error = str(exc)
+                job.finished_at = utcnow()
+                record_audit(session, keys, "sandbox", "investigation.reject", investigation.public_id, "rejected", {"reason": "synthetic-only"})
+                return
         move(investigation, "preparing_sandbox")
         preflight = manager.preflight()
         if not preflight.passed:
@@ -403,10 +433,8 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
             job.status = "done"
             job.finished_at = utcnow()
             return
-        source = _evidence_path(settings, evidence)
-        iso_path = settings.data_dir / "sandbox" / "inbox" / f"{investigation.public_id}.iso"
         iso_path.parent.mkdir(parents=True, exist_ok=True)
-        iso_path.write_bytes(manager.build_iso(evidence.original_filename, source.read_bytes()))
+        iso_path.write_bytes(manager.build_iso(evidence.original_filename, content))
         move(investigation, "analysing")
         ok, detail, payload = manager.analyse(iso_path)
         session.add(SandboxRun(investigation_id=investigation.id, phase="analyse", passed=ok, controls=[], detail=detail))
@@ -462,6 +490,8 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
         job.status = "failed"
         job.error = reason
         job.finished_at = utcnow()
+    finally:
+        _cleanup_transfer_media(iso_path)
 
 
 def _analyse_path(session, investigation, evidence, path: Path, keys, settings, sandbox_text: str) -> None:
@@ -634,6 +664,24 @@ def _fail(session, investigation, keys, reason: str) -> None:
 
 def _evidence_path(settings: Settings, evidence: EvidenceItem) -> Path:
     return settings.data_dir / "evidence" / evidence.stored_name / "original.bin"
+
+
+def _cleanup_transfer_media(iso_path: Path) -> None:
+    try:
+        if iso_path.exists():
+            iso_path.unlink()
+    except OSError:
+        return
+    inbox = iso_path.parent / iso_path.stem
+    if inbox.is_dir():
+        exported = inbox / "findings.json"
+        try:
+            if exported.exists():
+                exported.unlink()
+            if not any(inbox.iterdir()):
+                inbox.rmdir()
+        except OSError:
+            return
 
 
 def register_directory(session, user, keys, settings, raw_path: str) -> MonitoredDirectory:

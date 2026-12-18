@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.core.config import get_settings
 from app.core.database import session_factory
+from app.core.synthetic_mode import SampleRejected, reject_external_url
 from app.models.entities import Job, MonitoredDirectory, utcnow
 from app.sandbox.manager import SandboxManager
 from app.services.platform import keyring, process_sandbox_job, scan_monitored
@@ -48,6 +49,17 @@ def _drain_jobs() -> None:
         try:
             if job.kind == "sandbox_analysis":
                 process_sandbox_job(session, job, keys, settings, manager)
+            elif job.kind in {"url_acquisition", "url_fetch", "external_download"}:
+                try:
+                    reject_external_url(str((job.payload or {}).get("url", "")), settings)
+                except SampleRejected as exc:
+                    job.status = "failed"
+                    job.error = str(exc)
+                    job.finished_at = utcnow()
+                if job.status != "failed":
+                    job.status = "failed"
+                    job.error = "External URL intake is not available"
+                    job.finished_at = utcnow()
             else:
                 job.status = "failed"
                 job.error = "Unknown job type"

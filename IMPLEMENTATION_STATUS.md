@@ -1,27 +1,24 @@
 # Implementation status
 
-Updated 5 December 2026 from commands run on this workstation.
+Updated 18 December 2026 from commands run on this workstation during Phase 1. Results below are marked verified, failed, or untested.
 
-## Completed and tested
+## Phase 1 verified
 
-- Repository layout, FastAPI application, PostgreSQL 16 via Docker Compose, Argon2id sessions, CSRF, and roles.
-- Streamed SHA-256 file integrity: baselines, HMAC manifests, add, modify, delete, possible rename, extension change, and unreadable-not-deleted classification.
-- Evidence storage outside the web root, deletion request and admin confirm, and hash verification after analysis.
-- Built-in secrets, static-indicator, file-inspection, and network-indicator scanners, with redaction before persistence.
-- Optional YARA, ClamAV, Bandit, and Gitleaks adapters. Missing binaries are reported as unavailable.
-- Deterministic correlation, explainable 0–100 risk, ATT&CK subset mapping, CycloneDX-style SBOM parsing, and a synthetic local advisory snapshot.
-- TXT, JSON, HTML, and PDF reports. TXT authentication was verified.
-- HMAC audit chain and checkpoint verification.
-- Synthetic demonstration path, labelled and excluded from Command Centre totals unless the filter is enabled.
-- Sandbox preflight parser and live `VBoxManage` check. Upload is blocked when preflight fails.
-- React Command Centre and the workspace pages, bound to the API.
-- Ollama client. `llama3.2` answered a live request for `INV-0001`. The response is labelled AI interpretation, claims that do not cite a real finding ID are dropped, and the six stored findings stayed at their scanner severities (`overrides_findings` false). If Ollama is down the endpoint returns 503 and does not invent an explanation.
+- No overlapping analysis VM, API, or worker process was running before Phase 1 VM work. `sentinel-analysis` was powered off.
+- Synthetic-only development mode is enforced in the API and the worker. Unknown uploads and external URL fetches return 403. Approved paths remain **Run labelled fixture** and `demo-fixture.py`. The labelled synthetic fixture is also accepted by hash.
+- Live API rejections on 18 December 2026: unknown upload 403, URL intake 403. `/api/health` reported `synthetic_only: true`.
+- Snapshot identity is checked against the recorded UUID and against whether the current VM state still matches `clean`. Before restore, live preflight failed closed because the current state differed from the snapshot, even though the snapshot name and UUID matched.
+- After `VBoxManage snapshot restore clean`, live preflight passed: VM present, snapshot `clean`, UUID `3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45`, current state unmodified, NICs none, no shared folders, clipboard/drag-and-drop/USB off.
+- Guest readiness now requires Guest Additions **and** the guest service before findings are copied. Successful isolated boots reached Guest Additions 7.2.4 and `VBoxService`. Hung boots never reached those services.
+- Intermittent boot stalls were observed under Hyper-V NEM. Two boots hung after early kernel start and read about 96 MiB. Two other boots reached login. The manager retries a failed boot up to three times after restoring `clean`.
+- Host built-in scanners completed on `demo-fixture.py` and the labelled synthetic fixture. Secrets were redacted. Host YARA, ClamAV, Bandit, and Gitleaks were unavailable.
+- Guest YARA 4.5.0 and ClamAV 1.5.4 are present. A live guest scan of current `demo-fixture.py` returned hash `0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b`, one YARA canary finding `Sentinel_Canary_Suspicious`, and no extra `0x117:$canary:` finding.
+- `INV-0014` labelled fixture completed on the host. Reports verified. Raw fixture token absent.
+- `INV-0015` submitted the labelled synthetic fixture through the sandbox path. It completed, evidence hash verified, reports verified, snapshot restored, and the Phase 1 ISO plus findings copy were deleted.
+- After those jobs the VM was powered off, isolation flags were unchanged, snapshot identity matched, and Defender real-time protection remained enabled.
+- Backend pytest: 35 passed. Frontend vitest: 2 passed.
 
-## Measured results
-
-Backend pytest: 22 passed.
-
-Frontend vitest: 2 passed.
+## Measured earlier results that still stand
 
 1,000-file seeded fixture set `synthetic-2026-1000`, external scanners not included, duration 4.269 seconds, 234.24 files/second:
 
@@ -31,19 +28,23 @@ Frontend vitest: 2 passed.
 | Static indicators | 100 | 0 | 900 | 0 | 1.0 | 1.0 | 1.0 |
 | Extension mismatch | 50 | 0 | 950 | 0 | 1.0 | 1.0 | 1.0 |
 
-Credential leakage in scanner evidence: 0 files. Integrity fixture: added, modified, and deleted files detected. A mutated baseline manifest failed verification, and the intact manifest passed. These figures describe this fixture set and these rules. They are not a field measurement of malware detection.
+These figures describe that fixture set and these rules. They are not a field measurement of malware detection.
 
-Live API check against PostgreSQL: administrator sign-in, synthetic investigations complete with the raw fixture token absent from the TXT report, and an audit chain that verifies. `INV-0012` was a real upload of the inert `demo-fixture.py` sample. It completed inside the offline VM, the evidence hash verified, and the clean snapshot was restored. The score was 100 / critical on that seeded sample. YARA inside the guest matched the canary. One YARA output line was also stored as a second finding whose rule id looks like `0x117:$canary:`.
+## Failed or incomplete
 
-## Not tested or not complete
+- A fresh API Submit of current `demo-fixture.py` reused completed `INV-0012` because the SHA-256 already existed. That reuse did not start a new VM job. The current demo file was still scanned in the guest through a direct manager run.
+- Guest `sentinel` cannot `sudo` without a password, so guest GRUB or cloud-init leftovers were not edited.
+- ClamAV completion is not listed in the sandbox export. Guest `clamscan` is installed. Live exports for the inert fixtures contained no ClamAV finding and no export error.
+- The network scanner classified `203.0.113.50` as private. That address is documentation TEST-NET-3.
+- Historical evidence ISOs `INV-0009`, `INV-0011`, `INV-0012`, and `INV-0013` remain under `data\sandbox\inbox\`. Phase 1 cleanup removed only this phase's transfer files.
 
-- The guest account must be unlocked after provisioning (`passwd -S` shows `P`). A locked account makes the result copy fail before any findings return. `scripts/prepare-sandbox.ps1` unlocks it on a new build.
-- Bandit, Gitleaks, Semgrep, and Trivy are not installed. YARA and ClamAV are installed in the analysis VM and are absent from the Windows PATH, so the host scanner list shows them as unavailable.
-- Repeating an upload of a file that already completed returns the existing investigation. Failed uploads can be submitted again.
-- If the local model returns prose that is not JSON, `/api/ai/ask` returns 502 and leaves the investigation unchanged. Object-shaped remediation from the model is flattened to text. That commentary is not a scanner result.
-- Playwright browser automation of the signed-in UI was not completed. The login screen was rendered at http://127.0.0.1:5173. Signed-in behaviour was verified through the API.
-- Full ATT&CK corpus, a current OSV snapshot, and Semgrep/Trivy execution are not bundled. Coverage is reported as reduced where those sources are absent.
-- Tamper-evident audit storage is not tamper-proof. An operator who has the HMAC key and the checkpoint file can rewrite history.
+## Not tested or not started
+
+- Acquisition VM, URL download, dynamic analysis, worker-contract split, crash-block recovery, four-way malware verdict, and prompt-injection fixtures. Those are later phases.
+- Gitleaks, Trivy, Semgrep, and Bandit were not installed.
+- Playwright signed-in UI automation was not run. Analysis Lab copy was updated; signed-in behaviour was verified through the API.
+- Host YARA/ClamAV remain absent from the Windows PATH.
+- Repeating an upload of a completed hash still returns the existing investigation.
 
 ## Startup
 
@@ -55,4 +56,4 @@ cd ..\frontend
 npm run dev
 ```
 
-Sign in with the administrator username and password in `.env`.
+Sign in with the administrator username and password in `.env`. This development PC accepts only approved harmless fixtures.

@@ -77,7 +77,51 @@ def parse_machinereadable(text: str) -> dict[str, str]:
     return data
 
 
-def evaluate_machine_info(info: dict[str, str], vm_name: str, snapshot_recorded: bool) -> list[ControlResult]:
+def recorded_snapshot_identity(data_dir: Path) -> tuple[bool, str | None, str]:
+    path = data_dir / "sandbox" / "clean-snapshot.json"
+    if not path.exists():
+        return False, None, "Run the isolate script and record the snapshot UUID"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return False, None, "The recorded snapshot file could not be read"
+    listing = document.get("listing") if isinstance(document, dict) else None
+    parsed = parse_machinereadable(listing) if isinstance(listing, str) else {}
+    uuid = None
+    if isinstance(document, dict):
+        uuid = document.get("uuid") or parsed.get("CurrentSnapshotUUID") or parsed.get("SnapshotUUID")
+    if not uuid:
+        return True, None, "The snapshot file exists but does not contain a snapshot UUID"
+    return True, str(uuid).strip("{}").lower(), "A clean snapshot UUID has been recorded"
+
+
+def current_state_modified(cfg_file: str | None) -> bool | None:
+    if not cfg_file:
+        return None
+    path = Path(cfg_file)
+    if not path.is_file():
+        return None
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    head = text.split("<Snapshot", 1)[0]
+    if 'currentStateModified="false"' in head:
+        return False
+    if 'currentStateModified="true"' in head:
+        return True
+    if "currentSnapshot=" in head:
+        return True
+    return None
+
+
+def evaluate_machine_info(
+    info: dict[str, str],
+    vm_name: str,
+    snapshot_recorded: bool,
+    recorded_uuid: str | None = None,
+    current_state_is_modified: bool | None = None,
+) -> list[ControlResult]:
     controls: list[ControlResult] = []
     present = info.get("name", "") == vm_name or bool(info.get("name"))
     controls.append(ControlResult("Virtual machine present", "pass" if info.get("name") else "fail", info.get("name") or "VM was not found"))
@@ -91,13 +135,27 @@ def evaluate_machine_info(info: dict[str, str], vm_name: str, snapshot_recorded:
             current or ", ".join(snapshot_names) or "No snapshot named clean",
         )
     )
-    controls.append(
-        ControlResult(
-            "Snapshot identity recorded",
-            "pass" if snapshot_recorded else "fail",
-            "A clean snapshot UUID has been recorded" if snapshot_recorded else "Run the isolate script and record the snapshot UUID",
-        )
-    )
+    live_uuid = (info.get("CurrentSnapshotUUID") or info.get("SnapshotUUID") or "").strip("{}").lower()
+    recorded = (recorded_uuid or "").strip("{}").lower()
+    identity_ok = bool(snapshot_recorded and recorded and live_uuid and recorded == live_uuid)
+    if not snapshot_recorded:
+        identity_detail = "Run the isolate script and record the snapshot UUID"
+    elif not recorded:
+        identity_detail = "The snapshot file exists but does not contain a snapshot UUID"
+    elif not live_uuid:
+        identity_detail = "The live VM did not report a current snapshot UUID"
+    elif recorded != live_uuid:
+        identity_detail = "Recorded snapshot UUID does not match the live clean snapshot"
+    else:
+        identity_detail = "Recorded snapshot UUID matches the live clean snapshot"
+    controls.append(ControlResult("Snapshot identity recorded", "pass" if identity_ok else "fail", identity_detail))
+    if current_state_is_modified is False:
+        state_status, state_detail = "pass", "Current VM state matches the clean snapshot"
+    elif current_state_is_modified is True:
+        state_status, state_detail = "fail", "Current VM state differs from the clean snapshot"
+    else:
+        state_status, state_detail = "fail", "Current snapshot state could not be verified"
+    controls.append(ControlResult("Clean snapshot current state", state_status, state_detail))
     nic_values = [info.get(f"nic{index}", "none") for index in range(1, 9) if f"nic{index}" in info or index <= 4]
     nic_bad = [value for value in nic_values if value and value != "none"]
     controls.append(
@@ -147,8 +205,9 @@ class SandboxManager:
                 checked,
             )
         info = parse_machinereadable(output)
-        recorded = (self.data_dir / "sandbox" / "clean-snapshot.json").exists()
-        controls = evaluate_machine_info(info, self.vm_name, recorded)
+        recorded, recorded_uuid, _detail = recorded_snapshot_identity(self.data_dir)
+        modified = current_state_modified(info.get("CfgFile"))
+        controls = evaluate_machine_info(info, self.vm_name, recorded, recorded_uuid, modified)
         passed = all(item.status == "pass" for item in controls if item.mandatory)
         return PreflightReport(True, passed, controls, checked)
 
@@ -184,38 +243,20 @@ class SandboxManager:
                 "Guest export channel is not configured. Provision the analysis VM and store its export password in data/sandbox/guest.pass on the host.",
                 None,
             )
-        restored, detail = self.restore()
-        if not restored:
-            return False, detail, None
-        controller = self._sata_controller()
-        if controller is None:
+        ready = False
+        ready_detail = "Guest Additions and the guest service did not become ready"
+        for attempt in range(1, 4):
+            started, start_detail = self._restore_attach_and_start(iso_path)
+            if not started:
+                return False, start_detail, None
+            ready, ready_detail = self.wait_for_guest()
+            if ready:
+                break
             self.restore()
-            return False, "The analysis VM has no SATA controller for the evidence disc", None
-        self.runner(
-            ["VBoxManage", "storageattach", self.vm_name, "--storagectl", controller, "--port", "1", "--medium", "none"]
-        )
-        code, output, error = self.runner(
-            [
-                "VBoxManage",
-                "storageattach",
-                self.vm_name,
-                "--storagectl",
-                controller,
-                "--port",
-                "1",
-                "--type",
-                "dvddrive",
-                "--medium",
-                str(iso_path),
-            ]
-        )
-        if code != 0:
+            ready_detail = f"{ready_detail} after boot attempt {attempt}"
+        if not ready:
             self.restore()
-            return False, redact_text(error or output)[:400] or "Could not attach the evidence ISO", None
-        code, output, error = self.runner(["VBoxManage", "startvm", self.vm_name, "--type", "headless"])
-        if code != 0:
-            self.restore()
-            return False, redact_text(error or output)[:400] or "Could not start the analysis VM", None
+            return False, ready_detail, None
         out_dir = self.data_dir / "sandbox" / "inbox" / iso_path.stem
         out_dir.mkdir(parents=True, exist_ok=True)
         exported = out_dir / "findings.json"
@@ -251,6 +292,68 @@ class SandboxManager:
         if not restored:
             return False, restore_detail, payload
         return True, detail, payload
+
+    def _restore_attach_and_start(self, iso_path: Path) -> tuple[bool, str]:
+        restored, detail = self.restore()
+        if not restored:
+            return False, detail
+        preflight = self.preflight()
+        if not preflight.passed:
+            failed = [item.name for item in preflight.controls if item.mandatory and item.status != "pass"]
+            return False, "Sandbox preflight failed after snapshot restore: " + ", ".join(failed)
+        controller = self._sata_controller()
+        if controller is None:
+            self.restore()
+            return False, "The analysis VM has no SATA controller for the evidence disc"
+        self.runner(
+            ["VBoxManage", "storageattach", self.vm_name, "--storagectl", controller, "--port", "1", "--medium", "none"]
+        )
+        code, output, error = self.runner(
+            [
+                "VBoxManage",
+                "storageattach",
+                self.vm_name,
+                "--storagectl",
+                controller,
+                "--port",
+                "1",
+                "--type",
+                "dvddrive",
+                "--medium",
+                str(iso_path),
+            ]
+        )
+        if code != 0:
+            self.restore()
+            return False, redact_text(error or output)[:400] or "Could not attach the evidence ISO"
+        code, output, error = self.runner(["VBoxManage", "startvm", self.vm_name, "--type", "headless"])
+        if code != 0:
+            self.restore()
+            return False, redact_text(error or output)[:400] or "Could not start the analysis VM"
+        return True, "Analysis VM started"
+
+    def wait_for_guest(self, timeout: int = 180) -> tuple[bool, str]:
+        deadline = time.monotonic() + timeout
+        last = "Guest Additions and the guest service did not become ready"
+        while time.monotonic() < deadline:
+            additions = self._guest_property("/VirtualBox/GuestAdd/Version")
+            service = self._guest_property("/VirtualBox/GuestInfo/OS/Product")
+            if additions and service:
+                return True, f"Guest Additions {additions} and guest service are ready"
+            last = "Waiting for Guest Additions and the guest service"
+            time.sleep(3)
+        return False, last
+
+    def _guest_property(self, name: str) -> str | None:
+        code, output, _error = self.runner(["VBoxManage", "guestproperty", "get", self.vm_name, name])
+        if code != 0:
+            return None
+        text = (output or "").strip()
+        if not text or text.lower().startswith("no value set"):
+            return None
+        if text.lower().startswith("value:"):
+            text = text.split(":", 1)[1].strip()
+        return text or None
 
     def restore(self) -> tuple[bool, str]:
         self.runner(["VBoxManage", "controlvm", self.vm_name, "poweroff"])
@@ -291,8 +394,9 @@ def validate_export(payload: bytes) -> ExportDocument:
 def _default_runner(args: list[str]) -> tuple[int, str, str]:
     if shutil.which(args[0]) is None:
         return 127, "", f"{args[0]} is not on PATH"
+    timeout = 120 if args[1:2] == ["startvm"] else 60
     try:
-        completed = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+        completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, "", exc.__class__.__name__
     return completed.returncode, completed.stdout, completed.stderr

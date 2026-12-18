@@ -125,14 +125,25 @@ def test_sandbox_preflight_parser_does_not_pass_an_open_nic():
         [
             'name="sentinel-analysis"',
             'SnapshotName="clean"',
+            'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'CurrentSnapshotName="clean"',
+            'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'nic1="nat"',
             'clipboard="disabled"',
             'draganddrop="disabled"',
             'usb="off"',
         ]
     )
-    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True)}
+    controls = {
+        item.name: item.status
+        for item in evaluate_machine_info(
+            parse_machinereadable(text),
+            "sentinel-analysis",
+            True,
+            "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
+            False,
+        )
+    }
     assert controls["Network isolation"] == "fail"
     assert controls["Clean snapshot"] == "pass"
 
@@ -142,14 +153,85 @@ def test_isolated_machine_info_passes():
         [
             'name="sentinel-analysis"',
             'SnapshotName="clean"',
+            'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
+            'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'nic1="none"',
             'clipboard="disabled"',
             'draganddrop="disabled"',
             'usb="off"',
         ]
     )
-    controls = evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True)
+    controls = evaluate_machine_info(
+        parse_machinereadable(text),
+        "sentinel-analysis",
+        True,
+        "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
+        False,
+    )
     assert all(item.status == "pass" for item in controls)
+
+
+def test_snapshot_file_without_matching_uuid_fails_closed():
+    text = '\n'.join(
+        [
+            'name="sentinel-analysis"',
+            'SnapshotName="clean"',
+            'CurrentSnapshotUUID="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"',
+            'nic1="none"',
+            'clipboard="disabled"',
+            'draganddrop="disabled"',
+            'usb="off"',
+        ]
+    )
+    controls = {
+        item.name: item.status
+        for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, None, False)
+    }
+    assert controls["Snapshot identity recorded"] == "fail"
+
+
+def test_modified_clean_snapshot_state_fails_closed():
+    text = '\n'.join(
+        [
+            'name="sentinel-analysis"',
+            'SnapshotName="clean"',
+            'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
+            'nic1="none"',
+            'clipboard="disabled"',
+            'draganddrop="disabled"',
+            'usb="off"',
+        ]
+    )
+    controls = {
+        item.name: item.status
+        for item in evaluate_machine_info(
+            parse_machinereadable(text),
+            "sentinel-analysis",
+            True,
+            "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
+            True,
+        )
+    }
+    assert controls["Clean snapshot current state"] == "fail"
+
+
+def test_yara_string_offset_is_not_a_finding():
+    from app.scanners.external import findings_from_yara_output
+
+    stdout = "\n".join(
+        [
+            "Sentinel_Canary_Suspicious demo-fixture.py",
+            "0x117:$canary: SENTINEL_CANARY_SUSPICIOUS",
+            "Other_Rule sample.bin",
+            "0x10:$a: payload",
+            "",
+        ]
+    )
+    findings = findings_from_yara_output(stdout, "demo-fixture.py", "4.5.0")
+    assert [item.rule_id for item in findings] == ["Sentinel_Canary_Suspicious", "Other_Rule"]
+    assert findings[0].severity == "low"
+    assert findings[1].severity == "high"
+    assert all(not item.rule_id.startswith("0x") for item in findings)
 
 
 def test_zip_round_trip_unused():

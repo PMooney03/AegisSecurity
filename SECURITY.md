@@ -24,9 +24,11 @@ No production credential is hard-coded. The admin password and the HMAC keys com
 
 ## Isolation limitations
 
-The VM configuration is the isolation design. It has not been executed end to end on this workstation yet, because the `sentinel-analysis` VM has not been provisioned and isolated. Until `scripts/isolate-sandbox.ps1` records a clean snapshot and preflight returns pass, the UI shows the failed or untested controls and upload remains blocked.
+`sentinel-analysis` is provisioned and isolated on this workstation. Preflight requires the VM, snapshot `clean`, a recorded snapshot UUID that matches the live snapshot, an unmodified current state, no NIC, no shared folders, and clipboard, drag-and-drop, and USB off. If any mandatory check fails, analysis stays blocked.
 
-Guest control is a host-initiated channel. It is not exposed to the guest as a listening management interface, but it is still a privileged host operation and is used only after preflight and only for a single JSON file.
+This development PC is synthetic-only. The API and worker reject unknown samples and external URL fetches. Approved local samples are the labelled fixture and `demo-fixture.py`. Virtual disks still store those bytes on this PC while a job runs. Defender stays enabled.
+
+Guest control is a host-initiated channel. It is not exposed to the guest as a listening management interface, but it is still a privileged host operation. Findings are copied only after preflight and after Guest Additions and the guest service are ready.
 
 ## Static analysis is not a verdict
 

@@ -52,13 +52,14 @@ export function AnalysisLab() {
     <div className="space-y-4">
       <header>
         <h1 className="text-2xl">Analysis Laboratory</h1>
-        <p className="text-sm text-muted">Untrusted files are accepted only when sandbox preflight passes. Synthetic runs are labelled and excluded from Command Centre totals.</p>
+        <p className="text-sm text-muted">This development PC is synthetic-only. Unknown files and external URLs are rejected by the API. Approved paths are the labelled fixture and demo-fixture.py. Virtual disks still store those bytes on this PC. Defender stays enabled. Synthetic runs are labelled and excluded from Command Centre totals.</p>
       </header>
-      <Panel title="Submit a file for sandboxed analysis">
+      <Panel title="Submit an approved fixture for sandboxed analysis">
         <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-3">
           <input name="file" type="file" className="text-sm" />
           <button className="rounded-lg bg-teal px-3 py-2 text-sm font-medium text-ink">Submit</button>
         </form>
+        <p className="mt-3 text-sm text-muted">Only demo-fixture.py from this repository is accepted here. The backend rejects any other file even if this form is used.</p>
         {uploadMessage && (
           <p className="mt-3 text-sm text-slate-200">
             <Link className="text-teal" to={`/investigations/${uploadMessage.id}`}>{uploadMessage.id}</Link> {uploadMessage.text}

@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     sentinel_ollama_model: str = "llama3.2"
     sentinel_sandbox_vm: str = "sentinel-analysis"
     sentinel_max_upload_mb: int = 50
+    sentinel_synthetic_only: bool = True
 
     @property
     def bind_host(self) -> str:

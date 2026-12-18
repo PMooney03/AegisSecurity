@@ -16,6 +16,7 @@ from app.core.canon import verify_mac
 from app.core.config import get_settings
 from app.core import database as database_module
 from app.core.security import hash_token, new_token, session_expiry, verify_password
+from app.core.synthetic_mode import SampleRejected, approved_fixture_catalog, synthetic_only_enabled
 from app.evaluation.lab import evaluate, generate_dataset
 from app.intelligence.attack import load_attack
 from app.models.entities import (
@@ -56,7 +57,9 @@ from app.services.platform import (
     save_settings,
     scan_monitored,
     settings_document,
+    submit_demo_fixture,
     submit_sandbox,
+    submit_url,
     verify_audit,
 )
 
@@ -107,6 +110,10 @@ class AskBody(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
 
 
+class UrlBody(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
 def _limited(ip: str) -> bool:
     now = time.time()
     window = [item for item in _attempts.get(ip, []) if now - item < 300]
@@ -126,7 +133,12 @@ def _manager() -> SandboxManager:
 @router.get("/health")
 def health(db: Session = Depends(get_db)):
     users = db.scalar(select(func.count()).select_from(User)) or 0
-    return {"status": "ok", "setup_required": users == 0, "database": database_module.database_backend}
+    return {
+        "status": "ok",
+        "setup_required": users == 0,
+        "database": database_module.database_backend,
+        "synthetic_only": synthetic_only_enabled(),
+    }
 
 
 @router.post("/auth/login")
@@ -214,6 +226,42 @@ def synthetic(user: User = Depends(require_csrf), writer: User = Depends(require
     return investigation_detail(db, investigation.public_id)
 
 
+@router.get("/investigations/fixtures")
+def fixtures(user: User = Depends(current_user)):
+    _ = user
+    return {
+        "synthetic_only": synthetic_only_enabled(),
+        "approved": approved_fixture_catalog(),
+        "note": "This development PC accepts only approved harmless fixtures. External URLs are not fetched. Virtual disks still store sample bytes on this PC. Defender stays enabled.",
+    }
+
+
+@router.post("/investigations/demo")
+def demo(user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+    _ = user
+    settings = get_settings()
+    try:
+        investigation = submit_demo_fixture(db, writer, keyring(settings), settings, _manager())
+    except SampleRejected as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    detail = investigation_detail(db, investigation.public_id)
+    detail["reused"] = bool(getattr(investigation, "reused", False))
+    return detail
+
+
+@router.post("/investigations/url")
+def url_intake(body: UrlBody, user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+    settings = get_settings()
+    try:
+        submit_url(db, writer, keyring(settings), settings, body.url)
+    except SampleRejected as exc:
+        record_audit(db, keyring(settings), writer.username, "investigation.reject", "url", "rejected", {"reason": "synthetic-only"})
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    raise HTTPException(status_code=403, detail="External URL intake is not available")
+
+
 @router.post("/investigations/upload")
 def upload(file: UploadFile = File(...), user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
     _ = user
@@ -225,7 +273,11 @@ def upload(file: UploadFile = File(...), user: User = Depends(require_csrf), wri
         filename = safe_filename(file.filename or "upload.bin")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    investigation = submit_sandbox(db, writer, keyring(settings), settings, _manager(), content, filename)
+    try:
+        investigation = submit_sandbox(db, writer, keyring(settings), settings, _manager(), content, filename)
+    except SampleRejected as exc:
+        record_audit(db, keyring(settings), writer.username, "investigation.reject", filename, "rejected", {"reason": "synthetic-only"})
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     detail = investigation_detail(db, investigation.public_id)
     detail["reused"] = bool(getattr(investigation, "reused", False))
     return detail

@@ -11,7 +11,7 @@ Both of them are on **Analysis Lab**. They look similar. They do different jobs.
 | Button | What you use it for |
 | --- | --- |
 | **Run labelled fixture** | Practice. It scans a sample that is already built in, on this PC. No virtual machine. Use it to learn the screens. |
-| **Submit** | The real scan. You pick a file. SENTINEL sends it into an offline virtual machine, reads it there, brings the results back, and shuts the machine down. |
+| **Submit** | The VM scan. On this development PC only `demo-fixture.py` is accepted. SENTINEL sends that inert file into an offline virtual machine, reads it there, brings the results back, and shuts the machine down. Unknown files and external URLs are rejected. |
 
 Press **Submit** once. A line appears under that button with a code like `INV-0012`. Click the code. That page is the result.
 
@@ -57,7 +57,7 @@ Do these in order the first time.
 
 1. **Analysis Lab → Run labelled fixture.** Click the investigation code. This one did not use the VM.
 2. Prepare the VM (next section), then open **Sandbox** and check that every row says Passed.
-3. **Analysis Lab → Choose File → Submit** once. Use `demo-fixture.py` in this repo, or a file of your own. Open the new code and refresh until it says completed or failed.
+3. **Analysis Lab → Choose File → Submit** once. Use `demo-fixture.py` in this repo. Unknown files are rejected. Open the new code and refresh until it says completed or failed.
 4. **File Integrity.** Point it at a folder you own, save a baseline, change a file, scan again.
 5. **AI Analyst.** Ask about the investigation that completed.
 6. **Reports** to download it. **Audit Trail** to see the log.
@@ -76,7 +76,7 @@ Leave **Include synthetic demonstrations** unticked. Those are the practice runs
 
 This is the only page that takes a file.
 
-The top form is **Submit**. Choose a file, then press the button once. The message under this form belongs to the file you just sent.
+The top form is **Submit**. On this development PC choose `demo-fixture.py`, then press the button once. The API rejects any other file. The message under this form belongs to the file you just sent. Virtual disks still store the sample bytes on this PC. Defender stays enabled.
 
 The box under that is the practice button. The message under **Run labelled fixture** belongs to the practice run. A practice result is labelled synthetic. It is there so you can see a finished page without a VM.
 
@@ -123,7 +123,7 @@ Run that from the project folder. It creates the VM if it is missing, installs t
 
 ![Sandbox checks passed](<Images/Screenshot 2026-12-05 005453.png>)
 
-One finished live scan on this machine is `INV-0012` for `demo-fixture.py`: fingerprint checked, snapshot restored, score 100 on that sample. What is still unfinished is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+`INV-0012` was the earlier finished live scan of `demo-fixture.py`. Phase 1 on 18 December 2026 completed `INV-0015` with the labelled synthetic fixture in the offline VM, then scanned current `demo-fixture.py` in the guest. What is still unfinished is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ### File Integrity
 

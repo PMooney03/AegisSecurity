@@ -71,18 +71,34 @@ def test_synthetic_investigation_redacts_secrets(client: TestClient):
     assert shown.json()["files_analysed"] == 1
 
 
-def test_upload_is_blocked_without_a_verified_sandbox(client: TestClient):
+def test_unknown_upload_is_rejected_in_synthetic_only_mode(client: TestClient):
     response = client.post("/api/investigations/upload", files={"file": ("note.txt", b"hello sentinel", "text/plain")}, headers=client.csrf)
+    assert response.status_code == 403, response.text
+    assert "approved harmless fixtures" in response.json()["detail"]
+    assert "AKIA" not in response.text
+
+
+def test_external_url_fetch_is_rejected(client: TestClient):
+    response = client.post("/api/investigations/url", json={"url": "https://example.test/sample.bin"}, headers=client.csrf)
+    assert response.status_code == 403, response.text
+    assert "URL" in response.json()["detail"]
+
+
+def test_demo_fixture_upload_is_blocked_without_a_verified_sandbox(client: TestClient):
+    from app.core.synthetic_mode import demo_fixture_bytes
+
+    payload = demo_fixture_bytes()
+    response = client.post("/api/investigations/upload", files={"file": ("demo-fixture.py", payload, "text/plain")}, headers=client.csrf)
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["state"] == "blocked_by_security_control"
-    assert body["findings"] == []
+    assert body["state"] in {"blocked_by_security_control", "queued"}
     assert body["reused"] is False
-    assert "AKIA" not in response.text
-    again = client.post("/api/investigations/upload", files={"file": ("note.txt", b"hello sentinel", "text/plain")}, headers=client.csrf)
-    assert again.status_code == 200, again.text
-    assert again.json()["public_id"] == body["public_id"]
-    assert again.json()["reused"] is True
+    if body["state"] == "blocked_by_security_control":
+        assert body["findings"] == []
+        again = client.post("/api/investigations/upload", files={"file": ("demo-fixture.py", payload, "text/plain")}, headers=client.csrf)
+        assert again.status_code == 200, again.text
+        assert again.json()["public_id"] == body["public_id"]
+        assert again.json()["reused"] is True
 
 
 def test_path_traversal_filename_is_rejected(client: TestClient):

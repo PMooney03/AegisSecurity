@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -47,6 +48,46 @@ def run_command(args: list[str], timeout: int) -> subprocess.CompletedProcess[st
         return None
 
 
+# `yara -s` prints the rule, then one line per matched string: 0xOFFSET:$name: text
+_YARA_STRING_OFFSET = re.compile(r"^0x[0-9a-fA-F]+:")
+
+
+def yara_rule_from_line(line: str) -> str | None:
+    text = line.strip()
+    if not text:
+        return None
+    parts = text.split()
+    rule = parts[0]
+    if _YARA_STRING_OFFSET.match(rule) or len(parts) < 2:
+        return None
+    return rule[:128]
+
+
+def findings_from_yara_output(stdout: str, filename: str, version: str) -> list[FindingDraft]:
+    findings = []
+    for line in stdout.splitlines():
+        rule = yara_rule_from_line(line)
+        if rule is None:
+            continue
+        findings.append(
+            FindingDraft(
+                scanner_name="yara",
+                scanner_version=version,
+                rule_id=rule,
+                category="signature",
+                title=f"YARA rule {rule} matched",
+                description="A local YARA rule matched file content. A rule match is a signature hit, not a conclusion that the file is malware.",
+                severity="low" if "Canary" in rule else "high",
+                confidence="confirmed",
+                affected_file=filename,
+                evidence=redact_text(line)[:300],
+                impact="The matched pattern is present in the file.",
+                remediation="Review the rule and the matched bytes in an isolated environment.",
+            )
+        )
+    return findings
+
+
 def scan_yara(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str | None]:
     health = tool_health("yara")
     if not health.available:
@@ -60,28 +101,7 @@ def scan_yara(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str | 
         return "timed_out", [], "YARA timed out"
     if completed.returncode not in (0, 1):
         return "failed", [], redact_text(completed.stderr)[:400]
-    findings = []
-    for line in completed.stdout.splitlines():
-        if not line.strip():
-            continue
-        rule = line.split()[0]
-        findings.append(
-            FindingDraft(
-                scanner_name="yara",
-                scanner_version=health.version,
-                rule_id=rule,
-                category="signature",
-                title=f"YARA rule {rule} matched",
-                description="A local YARA rule matched file content. A rule match is a signature hit, not a conclusion that the file is malware.",
-                severity="low" if "Canary" in rule else "high",
-                confidence="confirmed",
-                affected_file=path.name,
-                evidence=redact_text(line)[:300],
-                impact="The matched pattern is present in the file.",
-                remediation="Review the rule and the matched bytes in an isolated environment.",
-            )
-        )
-    return "completed", findings, None
+    return "completed", findings_from_yara_output(completed.stdout, path.name, health.version), None
 
 
 def scan_clamav(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str | None]:
