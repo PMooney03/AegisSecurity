@@ -11,6 +11,7 @@ from app.core.database import session_factory
 from app.core.synthetic_mode import SampleRejected, reject_external_url
 from app.models.entities import Job, MonitoredDirectory, utcnow
 from app.sandbox.manager import SandboxManager
+from app.sandbox.recovery import investigations_blocked
 from app.services.platform import keyring, process_sandbox_job, scan_monitored
 
 log = logging.getLogger("sentinel.worker")
@@ -37,6 +38,8 @@ def _drain_jobs() -> None:
     with session_factory()() as session:
         job = session.scalar(select(Job).where(Job.status == "queued").order_by(Job.id).limit(1))
         if job is None:
+            return
+        if job.kind == "sandbox_analysis" and investigations_blocked(settings.data_dir, settings.environment):
             return
         job.status = "running"
         job.started_at = utcnow()

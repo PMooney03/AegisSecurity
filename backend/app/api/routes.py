@@ -39,6 +39,7 @@ from app.models.entities import (
     utcnow,
 )
 from app.sandbox.manager import SandboxManager
+from app.sandbox.recovery import read_recovery_state, recover_sandbox
 from app.scanners.registry import builtin_health, optional_health
 from app.services.platform import (
     approve_baseline,
@@ -138,6 +139,7 @@ def health(db: Session = Depends(get_db)):
         "setup_required": users == 0,
         "database": database_module.database_backend,
         "synthetic_only": synthetic_only_enabled(),
+        "recovery_blocked": bool(read_recovery_state(get_settings().data_dir).get("blocked")),
     }
 
 
@@ -413,7 +415,15 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _ = user
     report = _manager().preflight()
     runs = db.scalars(select(SandboxRun).order_by(SandboxRun.id.desc()).limit(20)).all()
-    return {"preflight": report.as_dict(), "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs]}
+    recovery = read_recovery_state(get_settings().data_dir)
+    preflight = report.as_dict()
+    if recovery.get("blocked"):
+        preflight["passed"] = False
+    return {
+        "preflight": preflight,
+        "recovery": recovery,
+        "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs],
+    }
 
 
 @router.post("/sandbox/preflight")
@@ -421,7 +431,30 @@ def sandbox_preflight(user: User = Depends(require_csrf), writer: User = Depends
     report = _manager().preflight()
     db.add(SandboxRun(phase="preflight", passed=report.passed, controls=[item.as_dict() for item in report.controls], detail="manual preflight"))
     record_audit(db, keyring(), writer.username, "sandbox.preflight", get_settings().sandbox_vm, "passed" if report.passed else "failed", report.as_dict())
-    return report.as_dict()
+    payload = report.as_dict()
+    payload["recovery"] = read_recovery_state(get_settings().data_dir)
+    return payload
+
+
+@router.post("/sandbox/recover")
+def sandbox_recover(user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+    _ = user
+    settings = get_settings()
+    if settings.environment == "test":
+        recovery = read_recovery_state(settings.data_dir)
+        record_audit(db, keyring(settings), writer.username, "sandbox.recover", settings.sandbox_vm, "skipped", {"reason": "test environment"})
+        return recovery
+    recovery = recover_sandbox(_manager())
+    record_audit(
+        db,
+        keyring(settings),
+        writer.username,
+        "sandbox.recover",
+        settings.sandbox_vm,
+        "passed" if not recovery.get("blocked") else "blocked",
+        {"blocked": recovery.get("blocked"), "reason": recovery.get("reason"), "cleaned": recovery.get("cleaned"), "preserved": recovery.get("preserved")},
+    )
+    return recovery
 
 
 @router.get("/incidents")

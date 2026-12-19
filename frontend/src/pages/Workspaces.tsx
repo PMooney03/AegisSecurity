@@ -328,9 +328,21 @@ export function SupplyPage() {
 export function SandboxPage() {
   const query = useGet<any>("sandbox", "/api/sandbox");
   const client = useQueryClient();
+  const recovery = query.data?.recovery;
   return (
     <div className="space-y-4">
       <h1 className="text-2xl">Sandbox Control Centre</h1>
+      <Panel title="Crash recovery">
+        <p className="text-sm text-muted">
+          {recovery?.blocked
+            ? "New investigations stay blocked until cleanup and isolation are verified."
+            : "Cleanup and isolation were verified. New investigations may proceed if preflight also passes."}
+        </p>
+        <p className="mt-2 text-sm">Infrastructure status: {recovery?.infrastructure_status || "unknown"}</p>
+        <p className="mt-1 text-xs text-faint">{recovery?.reason || "Recovery has not recorded a result yet."}</p>
+        {recovery?.preserved?.length ? <p className="mt-2 text-xs text-faint">Historical transfer leftovers preserved: {recovery.preserved.join(", ")}</p> : null}
+        <button className="mt-3 text-sm text-teal" onClick={() => api("/api/sandbox/recover", { method: "POST" }).then(() => client.invalidateQueries())}>Verify cleanup and isolation</button>
+      </Panel>
       <Panel title="Latest preflight">
         <p className="mb-3 text-sm text-muted">{query.data?.preflight?.passed ? "Mandatory controls passed." : "Mandatory controls have not all passed. Untrusted analysis is blocked."}</p>
         {(query.data?.preflight?.controls || []).map((control: any) => (

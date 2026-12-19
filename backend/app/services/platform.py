@@ -61,6 +61,7 @@ from app.models.entities import (
 from app.reporting.report import ReportInput, build_html, build_pdf, build_txt, sha256_text
 from app.risk.engine import RiskPolicy, assess
 from app.sandbox.manager import SandboxManager, validate_export
+from app.sandbox.recovery import investigations_blocked, read_recovery_state, recover_sandbox
 from app.scanners.base import FindingDraft
 from app.scanners.registry import coverage_status, scan_file
 from app.supply.analyse import scan_project
@@ -363,6 +364,12 @@ def submit_sandbox(session, user, keys, settings, manager: SandboxManager, conte
     session.add(investigation)
     session.flush()
     move(investigation, "validating")
+    if investigations_blocked(settings.data_dir, settings.environment):
+        recovery = read_recovery_state(settings.data_dir)
+        investigation.block_reason = "Analysis blocked until crash recovery verifies cleanup and isolation: " + str(recovery.get("reason") or "recovery required")
+        move(investigation, "blocked_by_security_control")
+        record_audit(session, keys, user.username, "investigation.block", investigation.public_id, "blocked", {"recovery": recovery.get("reason")})
+        return investigation
     target, digest = store_bytes(settings, content)
     evidence = EvidenceItem(
         public_id=allocate(session, "evidence", "EVD"),
@@ -405,6 +412,10 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
         job.status = "done"
         job.finished_at = utcnow()
         return
+    if investigations_blocked(settings.data_dir, settings.environment):
+        job.status = "queued"
+        job.started_at = None
+        return
     evidence = session.scalar(select(EvidenceItem).where(EvidenceItem.investigation_id == investigation.id))
     if evidence is None:
         _fail(session, investigation, keys, "Evidence record is missing")
@@ -444,6 +455,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
                 _fail(session, investigation, keys, "Sandbox export hash does not match the original evidence")
                 job.status = "failed"
                 job.finished_at = utcnow()
+                recover_sandbox(manager)
                 return
             drafts = [
                 FindingDraft(
@@ -472,11 +484,14 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
             job.status = "failed"
             job.error = detail
             job.finished_at = utcnow()
+            recover_sandbox(manager)
             return
         move(investigation, "restoring_sandbox")
         restored, restore_detail = manager.restore()
         investigation.sandbox_restored = restored
         if not restored or not investigation.evidence_verified or not investigation.report_verified:
+            if not restored:
+                recover_sandbox(manager)
             _fail(session, investigation, keys, restore_detail if not restored else "Evidence or report verification failed")
             job.status = "failed"
             job.finished_at = utcnow()
@@ -492,6 +507,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
         job.status = "failed"
         job.error = reason
         job.finished_at = utcnow()
+        recover_sandbox(manager)
     finally:
         _cleanup_transfer_media(iso_path)
 
@@ -917,6 +933,11 @@ def dashboard(session: Session, include_synthetic: bool, manager: SandboxManager
     for row in session.scalars(select(IntegrityEvent).order_by(IntegrityEvent.id.desc()).limit(4)).all():
         recent.append({"title": f"File integrity {row.kind.replace('_', ' ')}", "reference": row.public_id, "severity": "MEDIUM" if row.kind != "link_escape" else "HIGH", "kind": "integrity"})
     preflight = manager.preflight()
+    recovery = read_recovery_state(manager.data_dir)
+    sandbox = preflight.as_dict()
+    sandbox["recovery"] = recovery
+    if recovery.get("blocked"):
+        sandbox["passed"] = False
     return {
         "files_analysed": files,
         "active_findings": active,
@@ -927,7 +948,7 @@ def dashboard(session: Session, include_synthetic: bool, manager: SandboxManager
         "include_synthetic": include_synthetic,
         "trend": _trend(session, inv_ids),
         "recent_events": recent[:8],
-        "sandbox": preflight.as_dict(),
+        "sandbox": sandbox,
         "database_backend": __import__("app.core.database", fromlist=["database_backend"]).database_backend,
     }
 

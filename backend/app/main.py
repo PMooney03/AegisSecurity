@@ -17,7 +17,9 @@ from app.core.logging import configure_logging
 from app.core.redact import redact_text
 from app.jobs.worker import worker_loop
 from app.models.entities import Base
-from app.services.platform import ensure_admin, keyring
+from app.sandbox.manager import SandboxManager
+from app.sandbox.recovery import recover_sandbox, write_recovery_state
+from app.services.platform import ensure_admin, keyring, record_audit
 
 UP = Gauge("sentinel_up", "SENTINEL API process is running")
 
@@ -54,6 +56,43 @@ def create_app() -> FastAPI:
         stop = threading.Event()
         thread = None
         if settings.environment != "test":
+            write_recovery_state(
+                settings.data_dir,
+                {
+                    "blocked": True,
+                    "infrastructure_status": "critical",
+                    "reason": "Startup recovery is verifying cleanup and isolation",
+                    "preflight_passed": False,
+                },
+            )
+            try:
+                recovery = recover_sandbox(SandboxManager(settings.sandbox_vm, settings.data_dir))
+            except Exception as exc:
+                recovery = write_recovery_state(
+                    settings.data_dir,
+                    {
+                        "blocked": True,
+                        "infrastructure_status": "critical",
+                        "reason": f"Startup recovery failed: {exc.__class__.__name__}",
+                        "preflight_passed": False,
+                    },
+                )
+            with __import__("app.core.database", fromlist=["session_factory"]).session_factory()() as session:
+                record_audit(
+                    session,
+                    keyring(settings),
+                    "system",
+                    "sandbox.recover",
+                    settings.sandbox_vm,
+                    "passed" if not recovery.get("blocked") else "blocked",
+                    {
+                        "blocked": recovery.get("blocked"),
+                        "reason": recovery.get("reason"),
+                        "cleaned": recovery.get("cleaned"),
+                        "preserved": recovery.get("preserved"),
+                    },
+                )
+                session.commit()
             thread = threading.Thread(target=worker_loop, args=(stop,), name="sentinel-worker", daemon=True)
             thread.start()
         UP.set(1)

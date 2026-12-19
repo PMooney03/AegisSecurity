@@ -81,13 +81,17 @@ class PreflightReport:
         }
 
 
+EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+PROTECTED_HISTORICAL_TRANSFER = frozenset({"INV-0009", "INV-0011", "INV-0012", "INV-0013"})
+
+
 def parse_machinereadable(text: str) -> dict[str, str]:
     data: dict[str, str] = {}
     for line in text.splitlines():
         if "=" not in line:
             continue
         key, value = line.split("=", 1)
-        data[key.strip()] = value.strip().strip('"')
+        data[key.strip().strip('"')] = value.strip().strip('"')
     return data
 
 
@@ -141,12 +145,28 @@ def evaluate_machine_info(
     controls.append(ControlResult("Virtual machine present", "pass" if info.get("name") else "fail", info.get("name") or "VM was not found"))
     snapshot_names = [value for key, value in info.items() if key.startswith("SnapshotName")]
     current = info.get("CurrentSnapshotName", "")
-    clean = "clean" in snapshot_names or current == "clean"
+    clean = current == "clean"
     controls.append(
         ControlResult(
             "Clean snapshot",
             "pass" if clean else "fail",
             current or ", ".join(snapshot_names) or "No snapshot named clean",
+        )
+    )
+    vm_state = (info.get("VMState") or "").lower()
+    controls.append(
+        ControlResult(
+            "Analysis VM powered off",
+            "pass" if vm_state == "poweroff" else "fail",
+            vm_state or "VM state was not reported",
+        )
+    )
+    attached = _attached_media(info)
+    controls.append(
+        ControlResult(
+            "No evidence medium attached",
+            "pass" if not attached else "fail",
+            "None" if not attached else ", ".join(attached),
         )
     )
     live_uuid = (info.get("CurrentSnapshotUUID") or info.get("SnapshotUUID") or "").strip("{}").lower()
@@ -195,13 +215,53 @@ def evaluate_machine_info(
     return controls
 
 
+def interrupted_transfer_leftovers(data_dir: Path, ignore: set[str] | None = None) -> list[str]:
+    inbox = data_dir / "sandbox" / "inbox"
+    leftovers: list[str] = []
+    ignored = ignore or set()
+    if not inbox.exists():
+        return leftovers
+    for path in sorted(inbox.iterdir(), key=lambda item: item.name):
+        stem = path.stem if path.suffix.lower() == ".iso" else path.name
+        if stem in PROTECTED_HISTORICAL_TRANSFER or path.name in PROTECTED_HISTORICAL_TRANSFER:
+            continue
+        if stem in ignored or path.name in ignored:
+            continue
+        if path.is_file() and path.suffix.lower() == ".iso":
+            leftovers.append(path.name)
+            continue
+        if path.is_dir() and path.name.startswith("INV-") and (path / "findings.json").exists():
+            leftovers.append(f"{path.name}/findings.json")
+    return leftovers
+
+
+def _attached_media(info: dict[str, str]) -> list[str]:
+    attached: list[str] = []
+    for key, value in info.items():
+        lowered_key = key.lower()
+        lowered = value.lower()
+        if not value or lowered in {"none", "emptydrive"}:
+            continue
+        if any(token in lowered_key for token in ("imageuuid", "nonrotational", "discard", "tempeject", "hotpluggable")):
+            continue
+        medium = lowered.endswith(".iso") or "dvddrive" in lowered or lowered.endswith(".iso\"")
+        optical_port = bool(
+            (lowered_key.startswith("sata") or lowered_key.startswith("ide") or "controller-" in lowered_key)
+            and ("-1-0" in lowered_key or "-0-1" in lowered_key or lowered_key.endswith("-1-0") or lowered_key.endswith("-0-1"))
+        )
+        ide_attached = lowered_key.startswith("ide") and "controller-" in lowered_key
+        if medium or optical_port or ide_attached:
+            attached.append(f"{key}={value}")
+    return attached
+
+
 class SandboxManager:
     def __init__(self, vm_name: str, data_dir: Path, runner=None):
         self.vm_name = vm_name
         self.data_dir = data_dir
         self.runner = runner or _default_runner
 
-    def preflight(self) -> PreflightReport:
+    def preflight(self, ignore_transfer: str | None = None) -> PreflightReport:
         checked = datetime.now(timezone.utc).isoformat()
         if shutil.which("VBoxManage") is None and self.runner is _default_runner:
             return PreflightReport(
@@ -222,6 +282,14 @@ class SandboxManager:
         recorded, recorded_uuid, _detail = recorded_snapshot_identity(self.data_dir)
         modified = current_state_modified(info.get("CfgFile"))
         controls = evaluate_machine_info(info, self.vm_name, recorded, recorded_uuid, modified)
+        leftovers = interrupted_transfer_leftovers(self.data_dir, {ignore_transfer} if ignore_transfer else None)
+        controls.append(
+            ControlResult(
+                "No interrupted transfer media",
+                "pass" if not leftovers else "fail",
+                "None" if not leftovers else ", ".join(leftovers),
+            )
+        )
         passed = all(item.status == "pass" for item in controls if item.mandatory)
         return PreflightReport(True, passed, controls, checked)
 
@@ -257,6 +325,8 @@ class SandboxManager:
                 "Guest export channel is not configured. Provision the analysis VM and store its export password in data/sandbox/guest.pass on the host.",
                 None,
             )
+        if not expected_sha256:
+            return False, "Sandbox analysis requires the original evidence hash", None
         ready = False
         ready_detail = "Guest Additions and the guest service did not become ready"
         boot_attempts = 0
@@ -327,6 +397,14 @@ class SandboxManager:
         restored, restore_detail = self.restore()
         if payload is None:
             return False, detail, None
+        try:
+            document = validate_export(payload)
+        except ValueError as exc:
+            return False, str(exc), None
+        if expected_sha256 and document.evidence_sha256 != expected_sha256:
+            return False, "Sandbox export hash does not match the original evidence", None
+        if not document.scanners:
+            return False, "Sandbox export did not include per-scanner status", None
         if not restored:
             return False, restore_detail, payload
         return True, detail, payload
@@ -335,7 +413,7 @@ class SandboxManager:
         restored, detail = self.restore()
         if not restored:
             return False, detail
-        preflight = self.preflight()
+        preflight = self.preflight(ignore_transfer=iso_path.stem)
         if not preflight.passed:
             failed = [item.name for item in preflight.controls if item.mandatory and item.status != "pass"]
             return False, "Sandbox preflight failed after snapshot restore: " + ", ".join(failed)
@@ -394,26 +472,56 @@ class SandboxManager:
         return text or None
 
     def restore(self) -> tuple[bool, str]:
-        self.runner(["VBoxManage", "controlvm", self.vm_name, "poweroff"])
+        powered, power_detail = self.power_off()
+        if not powered:
+            return False, power_detail
         last = "Snapshot restore failed"
         for _attempt in range(8):
             code, output, error = self.runner(["VBoxManage", "snapshot", self.vm_name, "restore", "clean"])
             if code == 0:
+                self.detach_evidence_medium()
                 return True, "Clean snapshot restored"
             last = redact_text(error or output)[:400] or last
             time.sleep(2)
         return False, last
 
+    def power_off(self) -> tuple[bool, str]:
+        code, output, error = self.runner(["VBoxManage", "showvminfo", self.vm_name, "--machinereadable"])
+        if code != 0:
+            return False, redact_text(error or output)[:400] or "Could not read the analysis VM state"
+        info = parse_machinereadable(output)
+        state = (info.get("VMState") or "").lower()
+        if not state:
+            return False, "Analysis VM state was not reported"
+        if state == "poweroff":
+            return True, "Analysis VM is powered off"
+        off_code, off_output, off_error = self.runner(["VBoxManage", "controlvm", self.vm_name, "poweroff"])
+        if off_code != 0:
+            return False, redact_text(off_error or off_output)[:400] or "Could not power off the analysis VM"
+        verify_code, verify_output, verify_error = self.runner(["VBoxManage", "showvminfo", self.vm_name, "--machinereadable"])
+        verify = parse_machinereadable(verify_output) if verify_code == 0 else {}
+        if (verify.get("VMState") or "").lower() != "poweroff":
+            return False, redact_text(verify_error or verify_output)[:400] or "Analysis VM did not power off"
+        return True, "Analysis VM powered off"
+
+    def detach_evidence_medium(self) -> None:
+        controller = self._sata_controller()
+        if controller is None:
+            return
+        self.runner(
+            ["VBoxManage", "storageattach", self.vm_name, "--storagectl", controller, "--port", "1", "--medium", "none"]
+        )
+
 
 def _export_ready(path: Path, expected_sha256: str | None = None) -> bool:
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeError):
+        payload = path.read_bytes()
+        document = validate_export(payload)
+    except (OSError, ValueError):
         return False
-    digest = str(document.get("evidence_sha256", ""))
-    if len(digest) != 64 or set(digest) == {"0"}:
+    if not document.scanners:
         return False
-    if expected_sha256 and digest != expected_sha256:
+    if expected_sha256 and document.evidence_sha256 != expected_sha256:
         return False
     return True
 
@@ -427,12 +535,19 @@ def validate_export(payload: bytes) -> ExportDocument:
         document = ExportDocument.model_validate_json(payload)
     except ValidationError as exc:
         raise ValueError("Sandbox export failed schema validation") from exc
+    if document.evidence_sha256 == EMPTY_SHA256 or set(document.evidence_sha256) == {"0"}:
+        raise ValueError("Sandbox export hash is stale or empty")
+    if not document.scanners:
+        raise ValueError("Sandbox export did not include per-scanner status")
     for finding in document.findings:
         finding.evidence = redact_text(finding.evidence)
         finding.description = redact_text(finding.description)
+        finding.title = redact_text(finding.title)
     for scanner in document.scanners:
         if scanner.error:
             scanner.error = redact_text(scanner.error)[:400]
+    for index, error in enumerate(document.errors):
+        document.errors[index] = redact_text(error)[:400]
     return document
 
 

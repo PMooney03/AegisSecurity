@@ -69,6 +69,9 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
                     'CurrentSnapshotName="clean"',
                     'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
                     'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
+                    'VMState="poweroff"',
+                    '"SATA Controller-0-0"="C:\\\\vms\\\\sentinel-analysis.vmdk"',
+                    '"SATA Controller-1-0"="none"',
                     'nic1="none"',
                     'clipboard="disabled"',
                     'draganddrop="disabled"',
@@ -89,7 +92,29 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
             return 0, "", ""
         if command == "guestcontrol":
             dest = Path(args[-1])
-            dest.write_text(json.dumps({"evidence_sha256": "a" * 64, "findings": [], "errors": []}), encoding="utf-8")
+            dest.write_text(
+                json.dumps(
+                    {
+                        "evidence_sha256": "a" * 64,
+                        "findings": [],
+                        "errors": [],
+                        "scanners": [
+                            {
+                                "name": "clamscan",
+                                "version": "1.5.4",
+                                "available": True,
+                                "executed": True,
+                                "status": "completed",
+                                "detection": False,
+                                "finding_count": 0,
+                                "duration_ms": 1,
+                                "error": None,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
             return 0, "", ""
         return 0, "", ""
 
@@ -130,6 +155,9 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
                     'SnapshotName="clean"',
                     'CurrentSnapshotName="clean"',
                     'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
+                    'VMState="poweroff"',
+                    '"SATA Controller-0-0"="C:\\\\vms\\\\sentinel-analysis.vmdk"',
+                    '"SATA Controller-1-0"="none"',
                     'nic1="none"',
                     'clipboard="disabled"',
                     'draganddrop="disabled"',
@@ -152,7 +180,29 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
             return 0, "", ""
         if command == "guestcontrol":
             dest = Path(args[-1])
-            dest.write_text(json.dumps({"evidence_sha256": "a" * 64, "findings": [], "errors": []}), encoding="utf-8")
+            dest.write_text(
+                json.dumps(
+                    {
+                        "evidence_sha256": "a" * 64,
+                        "findings": [],
+                        "errors": [],
+                        "scanners": [
+                            {
+                                "name": "clamscan",
+                                "version": "1.5.4",
+                                "available": True,
+                                "executed": True,
+                                "status": "completed",
+                                "detection": False,
+                                "finding_count": 0,
+                                "duration_ms": 1,
+                                "error": None,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
             return 0, "", ""
         return 0, "", ""
 

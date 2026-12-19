@@ -90,7 +90,8 @@ def test_export_records_scanner_status_and_rejects_unknown_fields():
     assert document.scanners[0].executed is True
     assert document.scanners[0].detection is False
     legacy = b'{"evidence_sha256":"%s","findings":[],"errors":[]}' % (b"b" * 64)
-    assert validate_export(legacy).scanners == []
+    with pytest.raises(ValueError):
+        validate_export(legacy)
     extra = (
         b'{"evidence_sha256":"%s","findings":[],"errors":[],'
         b'"scanners":[{"name":"clamscan","version":"1.5.4","available":true,'

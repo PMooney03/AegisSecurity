@@ -18,7 +18,7 @@ type Dashboard = {
   database_backend: string;
   trend: { label: string; findings: number; critical: number }[];
   recent_events: { title: string; reference: string; severity: string; kind: string }[];
-  sandbox: { passed: boolean; available: boolean; controls: Control[] };
+  sandbox: { passed: boolean; available: boolean; controls: Control[]; recovery?: { blocked?: boolean } };
   scanners: { name: string; available: boolean; detail: string }[];
 };
 
@@ -112,7 +112,7 @@ export function CommandCentre() {
             </div>
           ))}
         </div>
-        <p className="mt-3 text-xs text-faint">{data.sandbox.passed ? "All mandatory controls passed this check." : "Untrusted analysis stays blocked until every mandatory control passes."} {data.investigations} real investigation(s), {data.open_incidents} open incident(s).</p>
+        <p className="mt-3 text-xs text-faint">{data.sandbox.passed ? "All mandatory controls passed this check." : "Untrusted analysis stays blocked until every mandatory control passes."} {data.sandbox.recovery?.blocked ? " Crash recovery has not verified isolation." : ""} {data.investigations} real investigation(s), {data.open_incidents} open incident(s).</p>
       </section>
       <p className="text-xs text-faint">Scanner modules online: {data.scanners.filter((item) => item.available).map((item) => item.name).join(", ") || "none"}.</p>
     </div>
