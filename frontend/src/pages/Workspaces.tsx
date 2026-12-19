@@ -103,86 +103,153 @@ function ScannerList({ data }: { data: any }) {
   );
 }
 
+const SCANNER_LABELS: Record<string, string> = {
+  "sentinel-secrets": "Secrets scanner",
+  "sentinel-static": "Static indicator scanner",
+  "sentinel-inspect": "File inspection",
+  "sentinel-network": "Network indicator scanner",
+  yara: "YARA",
+  clamscan: "ClamAV",
+  bandit: "Bandit",
+  gitleaks: "Gitleaks",
+};
+
+function scannerSentence(row: any): string {
+  const name = SCANNER_LABELS[row.name] || row.name || "Scanner";
+  const count = Number(row.finding_count || 0);
+  if (row.status === "unavailable") return `${name} did not run because it is not available.`;
+  if (row.status === "skipped") return `${name} skipped this sample${row.error ? `: ${row.error}` : "."}`;
+  if (row.status === "timed_out") return `${name} timed out before it finished.`;
+  if (row.status === "failed") return `${name} failed and did not finish.`;
+  if (row.status !== "completed") return `${name} has not finished yet.`;
+  if (row.detection && count) return `${name} finished and found ${count} ${count === 1 ? "match" : "matches"}.`;
+  return `${name} finished and found no matches.`;
+}
+
+function verdictTone(value: string | null | undefined): string {
+  if (value === "malicious") return "text-critical";
+  if (value === "suspicious") return "text-amber";
+  if (value === "no_threats_detected") return "text-teal";
+  return "text-amber";
+}
+
 export function InvestigationPage() {
   const { id = "" } = useParams();
   const query = useGet<any>(["investigation", id], `/api/investigations/${id}`, (current) => {
-    const state = current.state.data?.state;
-    return state && !["completed", "failed", "cancelled", "blocked_by_security_control"].includes(state) ? 2000 : false;
+    const item = current.state.data;
+    if (!item) return 2000;
+    const terminal = ["completed", "failed", "cancelled", "blocked_by_security_control"].includes(item.state);
+    return item.result_ready || (terminal && item.coverage_ready) ? false : 2000;
   });
   const client = useQueryClient();
   if (query.isLoading) return <p className="text-muted">Loading investigation…</p>;
   if (query.isError) return <p className="text-critical">Investigation not available.</p>;
   const item = query.data;
+  const waiting = !item.result_ready;
   return (
     <div className="space-y-4">
       <header>
         <p className="font-mono text-xs text-faint">{item.public_id}</p>
         <h1 className="text-2xl">{item.title}</h1>
-        <p className="text-sm text-muted">{item.state.replaceAll("_", " ")} · {item.origin === "synthetic" ? "Synthetic demonstration" : "Live submission"} · coverage {item.coverage_status}</p>
+        <p className="text-sm text-muted">
+          {item.state.replaceAll("_", " ")} · {item.origin === "synthetic" ? "Synthetic demonstration" : "Live submission"}
+        </p>
       </header>
       {item.block_reason && <p className="rounded-lg border border-critical/40 bg-critical/10 px-3 py-2 text-sm">{item.block_reason}</p>}
-      <div className="grid gap-3 md:grid-cols-3">
-        <Metric label="Risk" value={item.risk_score ?? "—"} detail={item.risk_band || "not scored"} />
-        <Metric label="Evidence" value={item.evidence?.public_id || "—"} detail={item.evidence?.sha256 || ""} />
-        <Metric label="Integrity" value={item.evidence_verified ? "Verified" : "Not verified"} detail={item.sandbox_restored === null ? "Sandbox restore not applicable" : item.sandbox_restored ? "Snapshot restored" : "Snapshot not restored"} />
-      </div>
-      <Panel title="Why this score">
-        <p className="text-sm leading-6 text-slate-300">{item.risk_explanation || "No score has been produced."}</p>
-      </Panel>
-      <Panel title="Scanner coverage">
-        {((item.coverage_detail && item.coverage_detail.scanners) || []).length === 0 && <p className="text-sm text-muted">No per-scanner status was stored for this investigation.</p>}
-        {((item.coverage_detail && item.coverage_detail.scanners) || []).map((row: any) => (
-          <p key={row.name} className="text-sm">{row.name} · {row.status} · available {String(row.available ?? row.status !== "unavailable")} · executed {String(row.executed ?? row.status !== "unavailable")} · detection {String(row.detection ?? (row.finding_count > 0))} · findings {row.finding_count}</p>
-        ))}
-      </Panel>
-      <Panel title="Findings">
-        <FindingTable findings={item.findings} onIncident={() => client.invalidateQueries()} />
-      </Panel>
-      <Panel title="Correlation">
-        {(item.correlations || []).length === 0 && <p className="text-sm text-muted">No correlation rule matched.</p>}
-        {(item.correlations || []).map((row: any) => <p key={row.rule_id} className="mb-2 text-sm">{row.explanation}</p>)}
-      </Panel>
-      <Panel title="ATT&CK mappings">
-        {(item.attack || []).length === 0 && <p className="text-sm text-muted">No technique in the local dataset matched these categories.</p>}
-        {(item.attack || []).map((row: any) => <p key={row.technique_id} className="text-sm">{row.technique_id} {row.name} · {row.tactic} · confidence {row.confidence}</p>)}
-      </Panel>
-      <Panel title="Reports">
-        <div className="flex flex-wrap gap-3 text-sm">
-          {(item.reports || []).map((report: any) => <a key={report.public_id} className="text-teal" href={`/api/reports/${report.public_id}/download`}>{report.format}</a>)}
-        </div>
-      </Panel>
+      {waiting && (
+        <Panel title="Analysis in progress">
+          <p className="text-sm leading-6 text-slate-300">
+            Waiting for scanner coverage to finish before showing a final result. Scanner status stays hidden until that coverage is recorded, so a scanner does not appear as a false negative while the job is still running.
+          </p>
+        </Panel>
+      )}
+      {!waiting && (
+        <>
+          <div className="grid gap-3 md:grid-cols-3">
+            <ResultCard label="Malware verdict" value={item.malware_verdict_label || "Inconclusive"} detail={item.malware_verdict_detail || "The malware verdict is not available yet."} tone={verdictTone(item.malware_verdict)} />
+            <ResultCard label="Analysis coverage" value={item.coverage_label || item.coverage_status} detail={coverageSentence(item)} tone={item.coverage_status === "complete" ? "text-teal" : "text-amber"} />
+            <ResultCard label="Infrastructure status" value={item.infrastructure_label || "Unknown"} detail={item.infrastructure_detail || "Infrastructure status has not been recorded yet."} tone={item.infrastructure_status === "critical" ? "text-critical" : item.infrastructure_status === "healthy" ? "text-teal" : "text-muted"} />
+          </div>
+          <p className="text-sm text-muted">A completed investigation is not a statement that the file is safe. The risk score is supporting detail, not the malware verdict.</p>
+          <Panel title="What the scanners did">
+            {(item.scanner_summaries || []).length === 0 && <p className="text-sm text-muted">No scanner status was stored for this investigation.</p>}
+            {(item.scanner_summaries || ((item.coverage_detail && item.coverage_detail.scanners) || []).map(scannerSentence)).map((line: string) => (
+              <p key={line} className="mb-2 text-sm leading-6 text-slate-200">{line}</p>
+            ))}
+          </Panel>
+          <Panel title="Findings">
+            <FindingTable findings={item.findings} onIncident={() => client.invalidateQueries()} />
+          </Panel>
+          <Panel title="Why these findings matter">
+            {(item.correlations || []).length === 0 && <p className="text-sm text-muted">No correlation rule matched.</p>}
+            {(item.correlations || []).map((row: any) => <p key={row.rule_id} className="mb-2 text-sm leading-6">{row.explanation}</p>)}
+          </Panel>
+          <Panel title="Supporting risk score">
+            <p className="text-sm text-slate-300">{item.risk_score ?? "—"} · {item.risk_band || "not scored"}</p>
+            <p className="mt-2 text-sm leading-6 text-slate-300">{item.risk_explanation || "No score has been produced."}</p>
+          </Panel>
+          <Panel title="Evidence">
+            <p className="text-sm">{item.evidence?.filename || item.title}</p>
+            <p className="mt-1 font-mono text-xs text-faint">{item.evidence?.sha256 || "Hash not recorded"}</p>
+            <p className="mt-2 text-sm text-muted">{item.evidence_verified ? "Evidence hash verified." : "Evidence hash not verified."} {item.sandbox_restored === null ? "Sandbox restore was not used." : item.sandbox_restored ? "Snapshot restored." : "Snapshot was not restored."}</p>
+          </Panel>
+          <Panel title="Related techniques">
+            {(item.attack || []).length === 0 && <p className="text-sm text-muted">No technique in the local dataset matched these categories.</p>}
+            {(item.attack || []).map((row: any) => <p key={row.technique_id} className="text-sm leading-6">{row.technique_id} {row.name}. Tactic: {row.tactic}. Confidence: {row.confidence}.</p>)}
+          </Panel>
+          <Panel title="Reports">
+            <div className="flex flex-wrap gap-3 text-sm">
+              {(item.reports || []).map((report: any) => <a key={report.public_id} className="text-teal" href={`/api/reports/${report.public_id}/download`}>{report.format}</a>)}
+            </div>
+          </Panel>
+        </>
+      )}
     </div>
   );
 }
 
-function Metric({ label, value, detail }: { label: string; value: string | number; detail: string }) {
+function coverageSentence(item: any): string {
+  if (item.coverage_status === "complete") return "Every recorded scanner finished.";
+  if (item.coverage_status === "reduced") return "Required scanners finished, but optional coverage is reduced.";
+  if (item.coverage_status === "incomplete") return "Required coverage is incomplete, so the malware verdict is inconclusive.";
+  return "Coverage has not been recorded yet.";
+}
+
+function ResultCard({ label, value, detail, tone }: { label: string; value: string; detail: string; tone: string }) {
   return (
     <section className="rounded-xl border border-line bg-panel px-4 py-3">
       <div className="text-[11px] tracking-[0.14em] text-muted">{label}</div>
-      <div className="mt-1 font-mono text-lg">{value}</div>
-      <div className="truncate text-xs text-faint">{detail}</div>
+      <div className={`mt-1 text-xl ${tone}`}>{value}</div>
+      <p className="mt-2 text-sm leading-6 text-slate-300">{detail}</p>
     </section>
   );
 }
 
 function FindingTable({ findings, onIncident }: { findings: any[]; onIncident: () => void }) {
-  if (!findings?.length) return <p className="text-sm text-muted">No findings were produced.</p>;
+  if (!findings?.length) return <p className="text-sm text-muted">No findings were produced. That is not proof the file is safe.</p>;
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {findings.map((finding) => (
-        <article key={finding.public_id} className="border-b border-line pb-3">
+        <article key={finding.public_id} className="rounded-lg border border-line/70 bg-ink/40 p-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="text-sm">{finding.title}</div>
-              <div className="font-mono text-xs text-faint">{finding.public_id} · {finding.rule_id} · line {finding.line ?? "—"}</div>
+              <div className="text-base text-slate-100">{finding.title}</div>
+              <p className="mt-1 text-sm text-muted">
+                Found by {SCANNER_LABELS[finding.scanner] || finding.scanner}. Priority {finding.severity}. Confidence {finding.confidence}.
+                {finding.line ? ` Line ${finding.line}.` : ""}
+              </p>
             </div>
-            <div className="text-xs tracking-[0.12em] text-amber">{finding.severity} / {finding.confidence}</div>
           </div>
-          <p className="mt-2 text-sm text-slate-300">{finding.description}</p>
-          {finding.evidence && <pre className="mt-2 overflow-auto rounded bg-ink p-2 font-mono text-xs text-teal">{finding.evidence}</pre>}
-          <p className="mt-2 text-xs text-muted">{finding.remediation}</p>
+          <p className="mt-3 text-sm leading-6 text-slate-300">{finding.description}</p>
+          {finding.impact && <p className="mt-2 text-sm leading-6 text-slate-300">{finding.impact}</p>}
+          {finding.evidence && (
+            <p className="mt-2 text-sm leading-6 text-slate-300">
+              Supporting excerpt: <span className="font-mono text-teal">{finding.evidence}</span>
+            </p>
+          )}
+          {finding.remediation && <p className="mt-2 text-sm leading-6 text-muted">What to do: {finding.remediation}</p>}
           {finding.status !== "duplicate" && (
-            <button className="mt-2 text-xs text-teal" onClick={async () => {
+            <button className="mt-3 text-xs text-teal" onClick={async () => {
               await api("/api/incidents", { method: "POST", body: JSON.stringify({ finding_id: finding.public_id, title: finding.title, severity: finding.severity, description: finding.description }) });
               onIncident();
             }}>Create incident</button>
@@ -340,6 +407,7 @@ export function SandboxPage() {
         </p>
         <p className="mt-2 text-sm">Infrastructure status: {recovery?.infrastructure_status || "unknown"}</p>
         <p className="mt-1 text-xs text-faint">{recovery?.reason || "Recovery has not recorded a result yet."}</p>
+        <p className="mt-2 text-sm text-muted">{query.data?.worker?.detail || "The control plane talks to the configured analysis worker."}</p>
         {recovery?.preserved?.length ? <p className="mt-2 text-xs text-faint">Historical transfer leftovers preserved: {recovery.preserved.join(", ")}</p> : null}
         <button className="mt-3 text-sm text-teal" onClick={() => api("/api/sandbox/recover", { method: "POST" }).then(() => client.invalidateQueries())}>Verify cleanup and isolation</button>
       </Panel>
@@ -352,6 +420,11 @@ export function SandboxPage() {
           </div>
         ))}
         <button className="mt-3 text-sm text-teal" onClick={() => api("/api/sandbox/preflight", { method: "POST" }).then(() => client.invalidateQueries())}>Run preflight again</button>
+      </Panel>
+      <Panel title="Signature maintenance">
+        <p className="text-sm leading-6 text-slate-300">{query.data?.signatures?.limitation || "Signature updates stay offline. The analysis VM is not given a network adapter."}</p>
+        <p className="mt-2 text-sm text-muted">Download attempted: {String(Boolean(query.data?.signatures?.download_attempted))}. Updated: {String(Boolean(query.data?.signatures?.updated))}.</p>
+        <button className="mt-3 text-sm text-teal" onClick={() => api("/api/sandbox/signatures/maintain", { method: "POST" }).then(() => client.invalidateQueries())}>Check offline signature status</button>
       </Panel>
     </div>
   );
@@ -540,7 +613,8 @@ export function InvestigationIndex() {
       {(query.data || []).map((item) => (
         <Link key={item.public_id} to={`/investigations/${item.public_id}`} className="block rounded-xl border border-line bg-panel px-4 py-3 hover:border-teal">
           <div className="flex justify-between gap-3"><span>{item.title}</span><span className="text-xs text-teal">Open</span></div>
-          <div className="mt-1 flex justify-between gap-3 font-mono text-xs text-faint"><span>{item.public_id} · {item.origin} · {item.state}</span><span className="text-amber">{item.risk_band || item.state}</span></div>
+          <div className="mt-1 flex justify-between gap-3 text-xs text-faint"><span>{item.public_id} · {item.origin} · {item.state.replaceAll("_", " ")}</span><span className="text-amber">{item.malware_verdict ? item.malware_verdict.replaceAll("_", " ") : item.risk_band || item.state}</span></div>
+          {(item.coverage_status || item.infrastructure_status) && <div className="mt-1 text-xs text-muted">Coverage {item.coverage_status || "unknown"} · Infrastructure {item.infrastructure_status || "unknown"}</div>}
         </Link>
       ))}
     </div>

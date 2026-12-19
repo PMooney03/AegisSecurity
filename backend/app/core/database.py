@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -58,6 +58,26 @@ def session_factory() -> sessionmaker[Session]:
     get_engine()
     assert _session_factory is not None
     return _session_factory
+
+
+def ensure_schema() -> None:
+    engine = get_engine()
+    inspector = inspect(engine)
+    if "investigations" not in inspector.get_table_names():
+        return
+    existing = {column["name"] for column in inspector.get_columns("investigations")}
+    additions = {
+        "malware_verdict": "VARCHAR(40)",
+        "malware_verdict_detail": "TEXT",
+        "infrastructure_status": "VARCHAR(32)",
+        "infrastructure_detail": "TEXT",
+    }
+    missing = [name for name in additions if name not in existing]
+    if not missing:
+        return
+    with engine.begin() as connection:
+        for name in missing:
+            connection.execute(text(f"ALTER TABLE investigations ADD COLUMN {name} {additions[name]}"))
 
 
 def session_scope() -> Iterator[Session]:

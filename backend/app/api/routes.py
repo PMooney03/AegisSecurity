@@ -38,8 +38,8 @@ from app.models.entities import (
     User,
     utcnow,
 )
-from app.sandbox.manager import SandboxManager
-from app.sandbox.recovery import read_recovery_state, recover_sandbox
+from app.sandbox.recovery import read_recovery_state
+from app.worker.registry import get_worker
 from app.scanners.registry import builtin_health, optional_health
 from app.services.platform import (
     approve_baseline,
@@ -126,9 +126,8 @@ def _limited(ip: str) -> bool:
     return False
 
 
-def _manager() -> SandboxManager:
-    settings = get_settings()
-    return SandboxManager(settings.sandbox_vm, settings.data_dir)
+def _worker():
+    return get_worker(get_settings())
 
 
 @router.get("/health")
@@ -188,7 +187,7 @@ def me(user: User = Depends(current_user)):
 @router.get("/dashboard")
 def dashboard_route(include_synthetic: bool = False, user: User = Depends(current_user), db: Session = Depends(get_db)):
     _ = user
-    payload = dashboard(db, include_synthetic, _manager())
+    payload = dashboard(db, include_synthetic, _worker())
     payload["scanners"] = [item.__dict__ for item in builtin_health()]
     return payload
 
@@ -215,6 +214,8 @@ def investigations(include_synthetic: bool = True, user: User = Depends(current_
             "risk_score": row.risk_score,
             "risk_band": row.risk_band,
             "coverage_status": row.coverage_status,
+            "malware_verdict": row.malware_verdict,
+            "infrastructure_status": row.infrastructure_status,
             "created_at": row.created_at.isoformat(),
         }
         for row in rows
@@ -243,7 +244,7 @@ def demo(fresh: bool = False, user: User = Depends(require_csrf), writer: User =
     _ = user
     settings = get_settings()
     try:
-        investigation = submit_demo_fixture(db, writer, keyring(settings), settings, _manager(), fresh=fresh)
+        investigation = submit_demo_fixture(db, writer, keyring(settings), settings, _worker(), fresh=fresh)
     except SampleRejected as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -276,7 +277,7 @@ def upload(file: UploadFile = File(...), fresh: bool = False, user: User = Depen
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        investigation = submit_sandbox(db, writer, keyring(settings), settings, _manager(), content, filename, fresh=fresh)
+        investigation = submit_sandbox(db, writer, keyring(settings), settings, _worker(), content, filename, fresh=fresh)
     except SampleRejected as exc:
         record_audit(db, keyring(settings), writer.username, "investigation.reject", filename, "rejected", {"reason": "synthetic-only"})
         raise HTTPException(status_code=403, detail=str(exc)) from exc
@@ -413,7 +414,8 @@ def integrity_events(user: User = Depends(current_user), db: Session = Depends(g
 @router.get("/sandbox")
 def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     _ = user
-    report = _manager().preflight()
+    worker = _worker()
+    report = worker.preflight()
     runs = db.scalars(select(SandboxRun).order_by(SandboxRun.id.desc()).limit(20)).all()
     recovery = read_recovery_state(get_settings().data_dir)
     preflight = report.as_dict()
@@ -422,13 +424,15 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     return {
         "preflight": preflight,
         "recovery": recovery,
+        "worker": worker.describe(),
+        "signatures": worker.signature_status(),
         "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs],
     }
 
 
 @router.post("/sandbox/preflight")
 def sandbox_preflight(user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
-    report = _manager().preflight()
+    report = _worker().preflight()
     db.add(SandboxRun(phase="preflight", passed=report.passed, controls=[item.as_dict() for item in report.controls], detail="manual preflight"))
     record_audit(db, keyring(), writer.username, "sandbox.preflight", get_settings().sandbox_vm, "passed" if report.passed else "failed", report.as_dict())
     payload = report.as_dict()
@@ -444,7 +448,7 @@ def sandbox_recover(user: User = Depends(require_csrf), writer: User = Depends(r
         recovery = read_recovery_state(settings.data_dir)
         record_audit(db, keyring(settings), writer.username, "sandbox.recover", settings.sandbox_vm, "skipped", {"reason": "test environment"})
         return recovery
-    recovery = recover_sandbox(_manager())
+    recovery = _worker().recover()
     record_audit(
         db,
         keyring(settings),
@@ -455,6 +459,32 @@ def sandbox_recover(user: User = Depends(require_csrf), writer: User = Depends(r
         {"blocked": recovery.get("blocked"), "reason": recovery.get("reason"), "cleaned": recovery.get("cleaned"), "preserved": recovery.get("preserved")},
     )
     return recovery
+
+
+@router.post("/sandbox/signatures/maintain")
+def sandbox_signatures(user: User = Depends(require_csrf), admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    settings = get_settings()
+    if settings.environment == "test":
+        result = _worker().signature_status()
+        record_audit(db, keyring(settings), admin.username, "sandbox.signatures", settings.sandbox_vm, "skipped", {"reason": "test environment", "download_attempted": False})
+        return result
+    result = _worker().maintain_signatures()
+    record_audit(
+        db,
+        keyring(settings),
+        admin.username,
+        "sandbox.signatures",
+        settings.sandbox_vm,
+        "updated" if result.get("updated") else "limited",
+        {
+            "updated": result.get("updated"),
+            "download_attempted": result.get("download_attempted"),
+            "network_adapter_attached": result.get("network_adapter_attached"),
+            "limitation": result.get("limitation"),
+        },
+    )
+    _ = user
+    return result
 
 
 @router.get("/incidents")

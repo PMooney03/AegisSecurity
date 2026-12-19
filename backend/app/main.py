@@ -12,14 +12,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.api.routes import router
 from app.core.config import get_settings
-from app.core.database import database_backend, get_engine, reset_engine
+from app.core.database import database_backend, ensure_schema, get_engine, reset_engine
 from app.core.logging import configure_logging
 from app.core.redact import redact_text
 from app.jobs.worker import worker_loop
 from app.models.entities import Base
-from app.sandbox.manager import SandboxManager
-from app.sandbox.recovery import recover_sandbox, write_recovery_state
+from app.sandbox.recovery import write_recovery_state
 from app.services.platform import ensure_admin, keyring, record_audit
+from app.worker.registry import get_worker
 
 UP = Gauge("sentinel_up", "SENTINEL API process is running")
 
@@ -42,8 +42,10 @@ def create_app() -> FastAPI:
     reset_engine()
     engine = get_engine()
     Base.metadata.create_all(engine)
+    ensure_schema()
     if settings.environment != "test" and database_backend == "postgresql":
         _migrate_or_create(settings)
+        ensure_schema()
     with __import__("app.core.database", fromlist=["session_factory"]).session_factory()() as session:
         ensure_admin(session, settings)
         session.commit()
@@ -66,7 +68,7 @@ def create_app() -> FastAPI:
                 },
             )
             try:
-                recovery = recover_sandbox(SandboxManager(settings.sandbox_vm, settings.data_dir))
+                recovery = get_worker(settings).recover()
             except Exception as exc:
                 recovery = write_recovery_state(
                     settings.data_dir,

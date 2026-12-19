@@ -30,9 +30,11 @@ This development PC is synthetic-only. The API and worker reject unknown samples
 
 Guest control is a host-initiated channel. It is not exposed to the guest as a listening management interface, but it is still a privileged host operation. Findings are copied only after preflight and after Guest Additions and the guest service are ready.
 
-## Static analysis is not a verdict
+## Static analysis is not proof of safety
 
-A YARA or ClamAV match is a signature hit. A string or AST match is a potential indicator. Correlation raises investigation priority. None of these prove that a file is malware, and the absence of a match does not prove that it is safe.
+A YARA or ClamAV match is a signature hit. A string or AST match is a potential indicator. Correlation raises investigation priority. The malware verdict is a separate field from the risk score, analysis coverage, and infrastructure security status. None of these prove that a file is malware in every case, and `no_threats_detected` is not proof that it is safe. Incomplete coverage is inconclusive.
+
+Signature maintenance is a separate job. It does not attach a network adapter to the analysis VM. This development PC does not download new signature databases in Phase 3.
 
 ## Reporting a vulnerability
 

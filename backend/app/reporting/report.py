@@ -10,6 +10,9 @@ from app.core.redact import redact_text
 
 HEADINGS = [
     "Investigation identifier",
+    "Malware verdict",
+    "Analysis coverage",
+    "Infrastructure security status",
     "Evidence identifier",
     "Analysis date and duration",
     "Original filename",
@@ -64,11 +67,17 @@ class ReportInput:
     restoration: str
     origin: str = "real"
     extra_limitations: list[str] = field(default_factory=list)
+    malware_verdict: str = "Inconclusive"
+    analysis_coverage: str = "Unknown"
+    infrastructure_status: str = "Unknown"
 
 
 def build_txt(report: ReportInput, key: bytes) -> tuple[str, str]:
     sections = {
         "Investigation identifier": report.investigation_id,
+        "Malware verdict": report.malware_verdict,
+        "Analysis coverage": report.analysis_coverage,
+        "Infrastructure security status": report.infrastructure_status,
         "Evidence identifier": report.evidence_id,
         "Analysis date and duration": f"{report.analysed_at} ({report.duration})",
         "Original filename": report.filename,

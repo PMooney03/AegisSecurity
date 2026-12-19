@@ -33,6 +33,7 @@ class Settings(BaseSettings):
     sentinel_sandbox_vm: str = "sentinel-analysis"
     sentinel_max_upload_mb: int = 50
     sentinel_synthetic_only: bool = True
+    sentinel_worker: str = "local"
 
     @property
     def bind_host(self) -> str:

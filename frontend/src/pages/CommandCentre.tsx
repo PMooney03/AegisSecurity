@@ -20,6 +20,14 @@ type Dashboard = {
   recent_events: { title: string; reference: string; severity: string; kind: string }[];
   sandbox: { passed: boolean; available: boolean; controls: Control[]; recovery?: { blocked?: boolean } };
   scanners: { name: string; available: boolean; detail: string }[];
+  latest_result?: {
+    public_id: string;
+    malware_verdict_label: string;
+    coverage_label: string;
+    infrastructure_label: string;
+    risk_score: number | null;
+    state: string;
+  } | null;
 };
 
 const severityClass: Record<string, string> = {
@@ -99,6 +107,21 @@ export function CommandCentre() {
           </Link>
         ))}
       </section>
+      {data.latest_result && (
+        <section className="rounded-xl border border-line bg-panel p-4">
+          <h2 className="mb-3 text-sm">Latest investigation result</h2>
+          <div className="grid gap-3 md:grid-cols-3">
+            <div><div className="text-[11px] tracking-[0.14em] text-muted">Malware verdict</div><div className="mt-1 text-lg">{data.latest_result.malware_verdict_label}</div></div>
+            <div><div className="text-[11px] tracking-[0.14em] text-muted">Analysis coverage</div><div className="mt-1 text-lg">{data.latest_result.coverage_label}</div></div>
+            <div><div className="text-[11px] tracking-[0.14em] text-muted">Infrastructure status</div><div className="mt-1 text-lg">{data.latest_result.infrastructure_label}</div></div>
+          </div>
+          <p className="mt-3 text-sm text-muted">
+            <Link className="text-teal" to={`/investigations/${data.latest_result.public_id}`}>{data.latest_result.public_id}</Link>
+            {" "}· {data.latest_result.state.replaceAll("_", " ")}
+            {data.latest_result.risk_score !== null ? ` · supporting score ${data.latest_result.risk_score}` : ""}
+          </p>
+        </section>
+      )}
       <section className="rounded-xl border border-[#1c4a3d] bg-[#0c1f1a] p-4">
         <h2 className="mb-3 text-sm text-teal">Sandbox security controls</h2>
         <div className="space-y-2">

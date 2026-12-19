@@ -10,9 +10,9 @@ from app.core.config import get_settings
 from app.core.database import session_factory
 from app.core.synthetic_mode import SampleRejected, reject_external_url
 from app.models.entities import Job, MonitoredDirectory, utcnow
-from app.sandbox.manager import SandboxManager
 from app.sandbox.recovery import investigations_blocked
 from app.services.platform import keyring, process_sandbox_job, scan_monitored
+from app.worker.registry import get_worker
 
 log = logging.getLogger("sentinel.worker")
 
@@ -34,7 +34,7 @@ def worker_loop(stop: threading.Event) -> None:
 def _drain_jobs() -> None:
     settings = get_settings()
     keys = keyring(settings)
-    manager = SandboxManager(settings.sandbox_vm, settings.data_dir)
+    worker = get_worker(settings)
     with session_factory()() as session:
         job = session.scalar(select(Job).where(Job.status == "queued").order_by(Job.id).limit(1))
         if job is None:
@@ -51,7 +51,7 @@ def _drain_jobs() -> None:
             return
         try:
             if job.kind == "sandbox_analysis":
-                process_sandbox_job(session, job, keys, settings, manager)
+                process_sandbox_job(session, job, keys, settings, worker)
             elif job.kind in {"url_acquisition", "url_fetch", "external_download"}:
                 try:
                     reject_external_url(str((job.payload or {}).get("url", "")), settings)

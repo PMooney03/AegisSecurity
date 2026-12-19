@@ -10,8 +10,10 @@ flowchart LR
   api --> corr[Correlation_and_risk]
   api --> reports[Signed_reports]
   api --> audit[Audit_chain]
-  api --> sandbox[Sandbox_manager]
-  sandbox --> vm[Offline_Ubuntu_VM]
+  api --> worker[Worker_contract]
+  worker --> local[Local_VirtualBox_worker]
+  local --> vm[Offline_Ubuntu_VM]
+  worker -.-> remote[Remote_worker_slot]
   api --> ollama[Optional_Ollama]
 ```
 
@@ -27,13 +29,15 @@ If VirtualBox cannot show a VM that satisfies those checks, the investigation st
 
 `submitted`, `validating`, `queued`, `preparing_sandbox`, `analysing`, `processing_findings`, `generating_report`, `restoring_sandbox`, `completed`, `failed`, `cancelled`, `blocked_by_security_control`.
 
-A sandbox investigation can reach `completed` only after the evidence hash still matches, the report was written, and snapshot restore succeeded. The synthetic path does not use the VM, so restoration is not applicable and is not reported as passed.
+A sandbox investigation can reach `completed` after the evidence hash still matches and the report was written. Snapshot restore is recorded separately. If restore fails after a malware verdict exists, the verdict is kept and infrastructure security status is set to critical. The synthetic path does not use the VM, so restoration is not applicable and is not reported as passed.
+
+The dashboard and API talk to a worker contract. The local VirtualBox worker is the first implementation. A remote-worker slot is present and is not configured on this development PC. Results are shown as three fields: malware verdict, analysis coverage, and infrastructure security status. The numeric score remains supporting detail.
 
 ## Original engines
 
 File integrity hashes files in 1 MiB chunks, signs the baseline manifest with HMAC-SHA256, and refuses to follow a link that resolves outside the monitored directory. An unreadable file is recorded as unreadable, not deleted. Baselines are not rewritten when a change is detected. A new baseline requires an explicit create or approval.
 
-Correlation rules are deterministic and name the contributing finding IDs. Risk is a documented weighted score from 0 to 100. Coverage is a separate field. A score of zero is not a safety claim.
+Correlation rules are deterministic and name the contributing finding IDs. Risk is a documented weighted score from 0 to 100. Coverage is a separate field. A score of zero is not a safety claim. Incomplete required coverage makes the malware verdict inconclusive. Reduced optional coverage cannot produce `no_threats_detected`.
 
 The audit log is an HMAC chain. A checkpoint file under `data/audit/checkpoint.json` is authenticated with the same class of key. Verification fails closed if the file is missing, the chain breaks, or the count and head disagree with the checkpoint. This detects tampering. It does not make the disk tamper-proof.
 
