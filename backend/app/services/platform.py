@@ -287,10 +287,10 @@ def run_synthetic(session: Session, user: User, keys: KeyRing, settings: Setting
     )
 
 
-def submit_demo_fixture(session, user, keys, settings, manager: SandboxManager) -> Investigation:
+def submit_demo_fixture(session, user, keys, settings, manager: SandboxManager, fresh: bool = False) -> Investigation:
     content = demo_fixture_bytes()
     assert_approved_sample(content, settings)
-    return submit_sandbox(session, user, keys, settings, manager, content, DEMO_FIXTURE_NAME)
+    return submit_sandbox(session, user, keys, settings, manager, content, DEMO_FIXTURE_NAME, fresh=fresh)
 
 
 def submit_url(session, user, keys, settings, url: str) -> Investigation:
@@ -335,7 +335,7 @@ def _host_analysis(session, user, keys, settings, content: bytes, filename: str,
     return investigation
 
 
-def submit_sandbox(session, user, keys, settings, manager: SandboxManager, content: bytes, filename: str) -> Investigation:
+def submit_sandbox(session, user, keys, settings, manager: SandboxManager, content: bytes, filename: str, fresh: bool = False) -> Investigation:
     filename = safe_filename(filename)
     assert_approved_sample(content, settings)
     digest = hashlib.sha256(content).hexdigest()
@@ -345,11 +345,11 @@ def submit_sandbox(session, user, keys, settings, manager: SandboxManager, conte
         .where(
             EvidenceItem.sha256 == digest,
             Investigation.origin == "real",
-            Investigation.state.notin_(["failed", "cancelled"]),
+            Investigation.state.notin_(["failed", "cancelled", "blocked_by_security_control"]),
         )
         .order_by(Investigation.id.desc())
     )
-    if existing is not None:
+    if existing is not None and not fresh:
         existing.reused = True
         return existing
     investigation = Investigation(
@@ -436,7 +436,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
         iso_path.parent.mkdir(parents=True, exist_ok=True)
         iso_path.write_bytes(manager.build_iso(evidence.original_filename, content))
         move(investigation, "analysing")
-        ok, detail, payload = manager.analyse(iso_path)
+        ok, detail, payload = manager.analyse(iso_path, evidence.sha256)
         session.add(SandboxRun(investigation_id=investigation.id, phase="analyse", passed=ok, controls=[], detail=detail))
         if payload:
             document = validate_export(payload)
@@ -463,7 +463,9 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, ma
                 )
                 for item in document.findings
             ]
-            _persist_analysis(session, investigation, evidence, drafts, [], "reduced", {"source": "sandbox-export"}, keys, settings, sandbox_text=detail)
+            scanner_rows = [item.model_dump() for item in document.scanners]
+            coverage, coverage_detail = _coverage_from_export(scanner_rows)
+            _persist_analysis(session, investigation, evidence, drafts, [], coverage, coverage_detail, keys, settings, sandbox_text=detail)
         if not ok:
             if investigation.state not in {"failed", "blocked_by_security_control", "completed"}:
                 _fail(session, investigation, keys, detail)
@@ -581,9 +583,9 @@ def _write_reports(session, investigation, evidence, drafts, correlations, techn
         sha256=evidence.sha256,
         metadata=f"size={evidence.size} type={evidence.file_type} source={evidence.source}",
         sandbox=sandbox_text,
-        scanners=sorted({item.scanner_name for item in drafts}) or ["none"],
-        versions=sorted({f"{item.scanner_name} {item.scanner_version}" for item in drafts}) or ["none"],
-        coverage=investigation.coverage_status,
+        scanners=_report_scanners(investigation, drafts),
+        versions=_report_versions(investigation, drafts),
+        coverage=_report_coverage(investigation),
         summary=risk.explanation,
         findings=[f"{item.reference_id} {item.severity} {item.title}" for item in visible] or ["No findings."],
         evidence_lines=[f"{item.reference_id} line {item.line_number}: {item.evidence}" for item in visible if item.evidence],
@@ -644,6 +646,54 @@ def _report_json(investigation, evidence, findings, correlations, techniques, ri
         },
         indent=2,
     )
+
+
+def _coverage_from_export(scanners: list[dict]) -> tuple[str, dict]:
+    if not scanners:
+        return "reduced", {"source": "sandbox-export", "scanners": [], "note": "The guest export did not include per-scanner status."}
+    unavailable = [item["name"] for item in scanners if item.get("status") == "unavailable" or item.get("available") is False]
+    failed = [item["name"] for item in scanners if item.get("status") in {"failed", "timed_out"}]
+    builtin_failed = [name for name in failed if str(name).startswith("sentinel-")]
+    if builtin_failed:
+        status = "incomplete"
+    elif unavailable or failed:
+        status = "reduced"
+    else:
+        status = "complete"
+    return status, {
+        "source": "sandbox-export",
+        "scanners": scanners,
+        "unavailable": unavailable,
+        "failed": failed,
+    }
+
+
+def _report_scanners(investigation, drafts) -> list[str]:
+    rows = (investigation.coverage_detail or {}).get("scanners") or []
+    if rows:
+        return [
+            f"{item.get('name')} status={item.get('status')} available={item.get('available')} executed={item.get('executed')} detection={item.get('detection')}"
+            for item in rows
+        ]
+    return sorted({item.scanner_name for item in drafts}) or ["none"]
+
+
+def _report_versions(investigation, drafts) -> list[str]:
+    rows = (investigation.coverage_detail or {}).get("scanners") or []
+    if rows:
+        return [f"{item.get('name')} {item.get('version')}" for item in rows]
+    return sorted({f"{item.scanner_name} {item.scanner_version}" for item in drafts}) or ["none"]
+
+
+def _report_coverage(investigation) -> str:
+    rows = (investigation.coverage_detail or {}).get("scanners") or []
+    if not rows:
+        return investigation.coverage_status
+    parts = [
+        f"{item.get('name')}={item.get('status')}/timeout={item.get('status') == 'timed_out'}/failed={item.get('status') == 'failed'}"
+        for item in rows
+    ]
+    return f"{investigation.coverage_status}: " + "; ".join(parts)
 
 
 def _sandbox_text(origin: str) -> str:

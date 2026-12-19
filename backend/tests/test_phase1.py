@@ -85,6 +85,8 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
             if args[-1].endswith("Version"):
                 return 0, "Value: 7.2.4", ""
             return 0, "Value: Linux", ""
+        if command == "guestcontrol" and "run" in args:
+            return 0, "", ""
         if command == "guestcontrol":
             dest = Path(args[-1])
             dest.write_text(json.dumps({"evidence_sha256": "a" * 64, "findings": [], "errors": []}), encoding="utf-8")
@@ -105,7 +107,7 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
     iso = tmp_path / "INV-TEST.iso"
     iso.write_bytes(b"iso")
     manager = SandboxManager("sentinel-analysis", tmp_path, runner=runner)
-    ok, detail, payload = manager.analyse(iso)
+    ok, detail, payload = manager.analyse(iso, "a" * 64)
     assert ok is True, detail
     assert payload is not None
     property_indexes = [index for index, args in enumerate(calls) if len(args) > 1 and args[1] == "guestproperty"]
@@ -146,6 +148,8 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
             if args[-1].endswith("Version"):
                 return 0, "Value: 7.2.4", ""
             return 0, "Value: Linux", ""
+        if command == "guestcontrol" and "run" in args:
+            return 0, "", ""
         if command == "guestcontrol":
             dest = Path(args[-1])
             dest.write_text(json.dumps({"evidence_sha256": "a" * 64, "findings": [], "errors": []}), encoding="utf-8")
@@ -169,7 +173,7 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
     manager.wait_for_guest = lambda timeout=180: (  # type: ignore[method-assign]
         (True, "ready") if starts["count"] >= 2 else (False, "Guest Additions and the guest service did not become ready")
     )
-    ok, detail, payload = manager.analyse(iso)
+    ok, detail, payload = manager.analyse(iso, "a" * 64)
     assert starts["count"] == 2
     assert ok is True, detail
     assert payload is not None

@@ -12,14 +12,20 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function useGet<T>(key: string | string[], path: string) {
-  return useQuery({ queryKey: Array.isArray(key) ? key : [key], queryFn: () => api<T>(path) });
+function useGet<T>(key: string | string[], path: string, refetchInterval?: number | false | ((query: any) => number | false)) {
+  return useQuery({
+    queryKey: Array.isArray(key) ? key : [key],
+    queryFn: () => api<T>(path),
+    refetchInterval,
+  });
 }
 
 export function AnalysisLab() {
   const client = useQueryClient();
   const [uploadMessage, setUploadMessage] = useState<{ id: string; text: string } | null>(null);
+  const [uploadError, setUploadError] = useState("");
   const [fixtureMessage, setFixtureMessage] = useState("");
+  const [fresh, setFresh] = useState(false);
   const scanners = useGet<any>("scanners", "/api/scanners");
   const synthetic = useMutation({
     mutationFn: () => api<any>("/api/investigations/synthetic", { method: "POST" }),
@@ -36,16 +42,17 @@ export function AnalysisLab() {
     if (!file) return;
     const body = new FormData();
     body.set("file", file);
+    setUploadError("");
     try {
-      const result = await api<any>("/api/investigations/upload", { method: "POST", body });
+      const result = await api<any>(`/api/investigations/upload?fresh=${fresh ? "true" : "false"}`, { method: "POST", body });
       const text = result.reused
-        ? "This file was already submitted."
+        ? "This file was already submitted. Tick Request fresh analysis to scan it again after a scanner or signature update."
         : `${result.state.replaceAll("_", " ")}. ${result.block_reason || ""}`.trim();
       setUploadMessage({ id: result.public_id, text });
       client.invalidateQueries();
     } catch (error) {
       setUploadMessage(null);
-      setFixtureMessage(error instanceof Error ? error.message : "Upload failed");
+      setUploadError(error instanceof Error ? error.message : "Upload failed");
     }
   }
   return (
@@ -59,12 +66,17 @@ export function AnalysisLab() {
           <input name="file" type="file" className="text-sm" />
           <button className="rounded-lg bg-teal px-3 py-2 text-sm font-medium text-ink">Submit</button>
         </form>
-        <p className="mt-3 text-sm text-muted">Only demo-fixture.py from this repository is accepted here. The backend rejects any other file even if this form is used.</p>
+        <label className="mt-3 flex items-center gap-2 text-sm text-muted">
+          <input type="checkbox" checked={fresh} onChange={(event) => setFresh(event.target.checked)} />
+          Request fresh analysis
+        </label>
+        <p className="mt-3 text-sm text-muted">Only demo-fixture.py from this repository is accepted here. The backend rejects any other file even if this form is used. Repeating the same file returns the existing investigation unless a fresh analysis is requested.</p>
         {uploadMessage && (
           <p className="mt-3 text-sm text-slate-200">
             <Link className="text-teal" to={`/investigations/${uploadMessage.id}`}>{uploadMessage.id}</Link> {uploadMessage.text}
           </p>
         )}
+        {uploadError && <p className="mt-3 text-sm text-critical">{uploadError}</p>}
       </Panel>
       <Panel title="Synthetic demonstration">
         <button className="rounded-lg border border-teal px-3 py-2 text-sm text-teal" onClick={() => synthetic.mutate()}>Run labelled fixture</button>
@@ -93,7 +105,10 @@ function ScannerList({ data }: { data: any }) {
 
 export function InvestigationPage() {
   const { id = "" } = useParams();
-  const query = useGet<any>(["investigation", id], `/api/investigations/${id}`);
+  const query = useGet<any>(["investigation", id], `/api/investigations/${id}`, (current) => {
+    const state = current.state.data?.state;
+    return state && !["completed", "failed", "cancelled", "blocked_by_security_control"].includes(state) ? 2000 : false;
+  });
   const client = useQueryClient();
   if (query.isLoading) return <p className="text-muted">Loading investigation…</p>;
   if (query.isError) return <p className="text-critical">Investigation not available.</p>;
@@ -113,6 +128,12 @@ export function InvestigationPage() {
       </div>
       <Panel title="Why this score">
         <p className="text-sm leading-6 text-slate-300">{item.risk_explanation || "No score has been produced."}</p>
+      </Panel>
+      <Panel title="Scanner coverage">
+        {((item.coverage_detail && item.coverage_detail.scanners) || []).length === 0 && <p className="text-sm text-muted">No per-scanner status was stored for this investigation.</p>}
+        {((item.coverage_detail && item.coverage_detail.scanners) || []).map((row: any) => (
+          <p key={row.name} className="text-sm">{row.name} · {row.status} · available {String(row.available ?? row.status !== "unavailable")} · executed {String(row.executed ?? row.status !== "unavailable")} · detection {String(row.detection ?? (row.finding_count > 0))} · findings {row.finding_count}</p>
+        ))}
       </Panel>
       <Panel title="Findings">
         <FindingTable findings={item.findings} onIncident={() => client.invalidateQueries()} />

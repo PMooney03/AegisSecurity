@@ -237,11 +237,11 @@ def fixtures(user: User = Depends(current_user)):
 
 
 @router.post("/investigations/demo")
-def demo(user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+def demo(fresh: bool = False, user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
     _ = user
     settings = get_settings()
     try:
-        investigation = submit_demo_fixture(db, writer, keyring(settings), settings, _manager())
+        investigation = submit_demo_fixture(db, writer, keyring(settings), settings, _manager(), fresh=fresh)
     except SampleRejected as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except FileNotFoundError as exc:
@@ -263,7 +263,7 @@ def url_intake(body: UrlBody, user: User = Depends(require_csrf), writer: User =
 
 
 @router.post("/investigations/upload")
-def upload(file: UploadFile = File(...), user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+def upload(file: UploadFile = File(...), fresh: bool = False, user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
     _ = user
     settings = get_settings()
     content = file.file.read(settings.max_upload_bytes + 1)
@@ -274,7 +274,7 @@ def upload(file: UploadFile = File(...), user: User = Depends(require_csrf), wri
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        investigation = submit_sandbox(db, writer, keyring(settings), settings, _manager(), content, filename)
+        investigation = submit_sandbox(db, writer, keyring(settings), settings, _manager(), content, filename, fresh=fresh)
     except SampleRejected as exc:
         record_audit(db, keyring(settings), writer.username, "investigation.reject", filename, "rejected", {"reason": "synthetic-only"})
         raise HTTPException(status_code=403, detail=str(exc)) from exc

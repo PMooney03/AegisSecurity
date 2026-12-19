@@ -118,7 +118,17 @@ def coverage_status(executions: list[ScannerExecution]) -> tuple[str, dict]:
         status = "complete"
     return status, {
         "scanners": [
-            {"name": item.name, "version": item.version, "status": item.status, "error": item.error, "finding_count": len(item.findings)}
+            {
+                "name": item.name,
+                "version": item.version,
+                "available": item.status != "unavailable",
+                "executed": item.status in {"completed", "timed_out", "failed", "skipped"},
+                "status": item.status,
+                "detection": bool(item.findings),
+                "error": item.error,
+                "finding_count": len(item.findings),
+                "duration_ms": item.duration_ms,
+            }
             for item in executions
         ],
         "unavailable": unavailable,

@@ -15,7 +15,7 @@ Both of them are on **Analysis Lab**. They look similar. They do different jobs.
 
 Press **Submit** once. A line appears under that button with a code like `INV-0012`. Click the code. That page is the result.
 
-If you press **Submit** again on a file that already finished, you get the same investigation back. You do not get a new one. A scan that failed can be sent again.
+If you press **Submit** again on a file that already finished, you get the same investigation back. Tick **Request fresh analysis** when you need a new scan of that same file, including after a scanner or signature update. A scan that failed, was cancelled, or was blocked can be sent again without that tick.
 
 Rows in **Investigations** that say failed are from earlier setup. Skip them. Use the new code from the button you just pressed.
 
@@ -123,7 +123,7 @@ Run that from the project folder. It creates the VM if it is missing, installs t
 
 ![Sandbox checks passed](<Images/Screenshot 2026-12-05 005453.png>)
 
-`INV-0012` was the earlier finished live scan of `demo-fixture.py`. Phase 1 on 18 December 2026 completed `INV-0015` with the labelled synthetic fixture in the offline VM, then scanned current `demo-fixture.py` in the guest. What is still unfinished is in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
+`INV-0012` was an earlier finished live scan of `demo-fixture.py`. Later Phase 1.1 runs completed fresh sandbox investigations of that same approved file. Current verified results and remaining limits are in [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md).
 
 ### File Integrity
 

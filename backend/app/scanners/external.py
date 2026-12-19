@@ -109,7 +109,12 @@ def scan_clamav(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str 
     if not health.available:
         return "unavailable", [], health.detail
     binary = shutil.which("clamscan")
-    completed = run_command([binary or "clamscan", "--no-summary", str(path)], timeout)
+    command = [binary or "clamscan", "--no-summary"]
+    local_db = Path("/opt/sentinel/clamdb")
+    if local_db.is_dir() and any(local_db.glob("*.cvd")):
+        command.extend(["--database", str(local_db)])
+    command.append(str(path))
+    completed = run_command(command, timeout)
     if completed is None:
         return "timed_out", [], "ClamAV timed out"
     findings = []

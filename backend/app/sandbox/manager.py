@@ -33,11 +33,25 @@ class ExportFinding(BaseModel):
     remediation: str = Field(default="", max_length=1000)
 
 
+class ExportScanner(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(max_length=64)
+    version: str = Field(max_length=80)
+    available: bool
+    executed: bool
+    status: Literal["completed", "unavailable", "skipped", "timed_out", "failed"]
+    detection: bool
+    finding_count: int = Field(ge=0, le=500)
+    duration_ms: int = Field(ge=0, le=3_600_000)
+    error: str | None = Field(default=None, max_length=400)
+
+
 class ExportDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     findings: list[ExportFinding] = Field(default_factory=list, max_length=500)
     errors: list[str] = Field(default_factory=list, max_length=50)
+    scanners: list[ExportScanner] = Field(default_factory=list, max_length=32)
 
 
 @dataclass
@@ -235,7 +249,7 @@ class SandboxManager:
                 return value
         return None
 
-    def analyse(self, iso_path: Path) -> tuple[bool, str, bytes | None]:
+    def analyse(self, iso_path: Path, expected_sha256: str | None = None) -> tuple[bool, str, bytes | None]:
         password = self.data_dir / "sandbox" / "guest.pass"
         if not password.exists():
             return (
@@ -245,7 +259,10 @@ class SandboxManager:
             )
         ready = False
         ready_detail = "Guest Additions and the guest service did not become ready"
+        boot_attempts = 0
+        boot_started = time.monotonic()
         for attempt in range(1, 4):
+            boot_attempts = attempt
             started, start_detail = self._restore_attach_and_start(iso_path)
             if not started:
                 return False, start_detail, None
@@ -254,9 +271,30 @@ class SandboxManager:
                 break
             self.restore()
             ready_detail = f"{ready_detail} after boot attempt {attempt}"
+        boot_seconds = int(time.monotonic() - boot_started)
         if not ready:
             self.restore()
             return False, ready_detail, None
+        self.runner(
+            [
+                "VBoxManage",
+                "guestcontrol",
+                self.vm_name,
+                "run",
+                "--username",
+                "sentinel",
+                "--passwordfile",
+                str(password),
+                "--exe",
+                "/usr/bin/python3",
+                "--timeout",
+                "180000",
+                "--wait-stdout",
+                "--wait-stderr",
+                "--",
+                "/opt/sentinel/analysis_agent/agent.py",
+            ]
+        )
         out_dir = self.data_dir / "sandbox" / "inbox" / iso_path.stem
         out_dir.mkdir(parents=True, exist_ok=True)
         exported = out_dir / "findings.json"
@@ -280,9 +318,9 @@ class SandboxManager:
                     str(exported),
                 ]
             )
-            if code == 0 and exported.exists() and _export_ready(exported):
+            if code == 0 and exported.exists() and _export_ready(exported, expected_sha256):
                 payload = exported.read_bytes()
-                detail = "Export collected and the clean snapshot was restored"
+                detail = f"Export collected and the clean snapshot was restored after {boot_attempts} boot attempt(s) in {boot_seconds}s"
                 break
             detail = redact_text(error or output)[:400] or detail
             time.sleep(5)
@@ -367,13 +405,17 @@ class SandboxManager:
         return False, last
 
 
-def _export_ready(path: Path) -> bool:
+def _export_ready(path: Path, expected_sha256: str | None = None) -> bool:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, UnicodeError):
         return False
     digest = str(document.get("evidence_sha256", ""))
-    return len(digest) == 64 and set(digest) != {"0"}
+    if len(digest) != 64 or set(digest) == {"0"}:
+        return False
+    if expected_sha256 and digest != expected_sha256:
+        return False
+    return True
 
 
 def validate_export(payload: bytes) -> ExportDocument:
@@ -388,13 +430,20 @@ def validate_export(payload: bytes) -> ExportDocument:
     for finding in document.findings:
         finding.evidence = redact_text(finding.evidence)
         finding.description = redact_text(finding.description)
+    for scanner in document.scanners:
+        if scanner.error:
+            scanner.error = redact_text(scanner.error)[:400]
     return document
 
 
 def _default_runner(args: list[str]) -> tuple[int, str, str]:
     if shutil.which(args[0]) is None:
         return 127, "", f"{args[0]} is not on PATH"
-    timeout = 120 if args[1:2] == ["startvm"] else 60
+    timeout = 60
+    if args[1:2] == ["startvm"]:
+        timeout = 120
+    if args[1:2] == ["guestcontrol"] and "run" in args:
+        timeout = 200
     try:
         completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:

@@ -9,27 +9,67 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 
 CANDIDATES = [Path("/mnt/evidence/evidence.bin"), Path("/opt/sentinel/inbox/evidence.bin")]
 OUTPUT = Path("/opt/sentinel/outbox/findings.json")
+TEMP_OUTPUT = Path("/opt/sentinel/outbox/findings.json.tmp")
+
+
+def _scanner_record(execution) -> dict:
+    status = execution.status if execution.status in {"completed", "unavailable", "skipped", "timed_out", "failed"} else "failed"
+    available = status != "unavailable"
+    executed = status in {"completed", "timed_out", "failed", "skipped"}
+    findings = list(execution.findings or [])
+    return {
+        "name": execution.name,
+        "version": execution.version,
+        "available": available,
+        "executed": executed,
+        "status": status,
+        "detection": bool(findings),
+        "finding_count": len(findings),
+        "duration_ms": int(execution.duration_ms or 0),
+        "error": getattr(execution, "error", None),
+    }
+
+
+def _choose_source() -> Path | None:
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        for path in CANDIDATES:
+            if path.is_file() and path.stat().st_size > 0:
+                return path
+        time.sleep(1)
+    return next((path for path in CANDIDATES if path.is_file() and path.stat().st_size > 0), None)
+
+
+def _write(document: dict) -> None:
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    TEMP_OUTPUT.write_text(json.dumps(document), encoding="utf-8")
+    TEMP_OUTPUT.replace(OUTPUT)
 
 
 def main() -> int:
-    source = next((path for path in CANDIDATES if path.is_file()), None)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    if OUTPUT.exists():
+        OUTPUT.unlink()
+    source = _choose_source()
     if source is None:
-        OUTPUT.write_text(json.dumps({"evidence_sha256": "0" * 64, "findings": [], "errors": ["No evidence file was mounted"]}), encoding="utf-8")
+        _write({"evidence_sha256": "0" * 64, "findings": [], "errors": ["No evidence file was mounted"], "scanners": []})
         return 0
     content = source.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
     findings = []
+    scanners = []
     try:
         sys.path.insert(0, "/opt/sentinel")
         from app.scanners.registry import scan_file
 
         executions = scan_file(source, b"guest-fingerprint", include_external=True)
         for execution in executions:
+            scanners.append(_scanner_record(execution))
             for finding in execution.findings:
                 findings.append(
                     {
@@ -49,12 +89,9 @@ def main() -> int:
                     }
                 )
     except Exception as exc:
-        OUTPUT.write_text(
-            json.dumps({"evidence_sha256": digest, "findings": [], "errors": [exc.__class__.__name__]}),
-            encoding="utf-8",
-        )
+        _write({"evidence_sha256": digest, "findings": [], "errors": [exc.__class__.__name__], "scanners": scanners})
         return 1
-    OUTPUT.write_text(json.dumps({"evidence_sha256": digest, "findings": findings, "errors": []}), encoding="utf-8")
+    _write({"evidence_sha256": digest, "findings": findings, "errors": [], "scanners": scanners})
     return 0
 
 

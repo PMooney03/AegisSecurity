@@ -1,50 +1,40 @@
 # Implementation status
 
-Updated 18 December 2026 from commands run on this workstation during Phase 1. Results below are marked verified, failed, or untested.
+Updated 19 December 2026 from commands run on this workstation during Phase 1.1. Results below are marked verified, failed, or untested. Times are Europe/Dublin.
 
-## Phase 1 verified
+## Phase 1.1 verified
 
-- No overlapping analysis VM, API, or worker process was running before Phase 1 VM work. `sentinel-analysis` was powered off.
-- Synthetic-only development mode is enforced in the API and the worker. Unknown uploads and external URL fetches return 403. Approved paths remain **Run labelled fixture** and `demo-fixture.py`. The labelled synthetic fixture is also accepted by hash.
-- Live API rejections on 18 December 2026: unknown upload 403, URL intake 403. `/api/health` reported `synthetic_only: true`.
-- Snapshot identity is checked against the recorded UUID and against whether the current VM state still matches `clean`. Before restore, live preflight failed closed because the current state differed from the snapshot, even though the snapshot name and UUID matched.
-- After `VBoxManage snapshot restore clean`, live preflight passed: VM present, snapshot `clean`, UUID `3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45`, current state unmodified, NICs none, no shared folders, clipboard/drag-and-drop/USB off.
-- Guest readiness now requires Guest Additions **and** the guest service before findings are copied. Successful isolated boots reached Guest Additions 7.2.4 and `VBoxService`. Hung boots never reached those services.
-- Intermittent boot stalls were observed under Hyper-V NEM. Two boots hung after early kernel start and read about 96 MiB. Two other boots reached login. The manager retries a failed boot up to three times after restoring `clean`.
-- Host built-in scanners completed on `demo-fixture.py` and the labelled synthetic fixture. Secrets were redacted. Host YARA, ClamAV, Bandit, and Gitleaks were unavailable.
-- Guest YARA 4.5.0 and ClamAV 1.5.4 are present. A live guest scan of current `demo-fixture.py` returned hash `0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b`, one YARA canary finding `Sentinel_Canary_Suspicious`, and no extra `0x117:$canary:` finding.
-- `INV-0014` labelled fixture completed on the host. Reports verified. Raw fixture token absent.
-- `INV-0015` submitted the labelled synthetic fixture through the sandbox path. It completed, evidence hash verified, reports verified, snapshot restored, and the Phase 1 ISO plus findings copy were deleted.
-- After those jobs the VM was powered off, isolation flags were unchanged, snapshot identity matched, and Defender real-time protection remained enabled.
-- Backend pytest: 35 passed. Frontend vitest: 2 passed.
+- Branch `cursor/phase-1-baseline-d4cb`. Phase 2, acquisition VM, extra scanners, dynamic analysis, and external URL download were not started.
+- ClamAV 1.5.4 is present in the guest. Direct scans of approved `demo-fixture.py` and the labelled fixture against `/opt/sentinel/clamdb` returned OK. Live sandbox exports recorded `clamscan` as available, executed, completed, detection false. Signature files are dated 4 December 2026 and ClamAV warned they are older than 7 days.
+- Each sandbox export now records scanner availability, execution, completion, detection, timeout or failure, finding count, duration, and a redacted error. The investigation page, coverage record, and reports show that status.
+- The first ten-run attempt `INV-0016` to `INV-0022` failed closed with “Sandbox export hash does not match the original evidence”. Boots succeeded. The cause was a leftover guest `findings.json` whose evidence hash was the empty-content digest. The guest agent now deletes stale findings, waits for a non-empty evidence file, and writes atomically. The host re-runs the guest agent and accepts only an export whose SHA-256 matches the original evidence.
+- After that fix, ten consecutive fresh `demo-fixture.py` investigations completed: `INV-0024` through `INV-0033`. All ten used `fresh=true`, started new investigations, booted on the first attempt, restored snapshot `clean` UUID `fa52777c-1ea1-4e7e-bedb-7fe18aa01683`, kept isolation, and deleted the transfer ISO and findings copy. Duration 82.6 to 115.1 seconds, average 97.2 seconds. Boot wait 55 to 69 seconds. Retries: 0.
+- Submit of `demo-fixture.py` reused an existing investigation because SHA-256 `0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b` already belonged to a completed real investigation. At the time of the original report that match was `INV-0012`. After later completed runs, reuse returns the newest matching completed investigation. Failed, cancelled, and blocked investigations are not reused. **Request fresh analysis** and `?fresh=true` start a new investigation.
+- `203.0.113.50` is classified as documentation. Documentation and special-purpose IPv4 and IPv6 ranges are checked before private. Regression tests cover TEST-NET-1/2/3, `2001:db8::/32`, broadcast, reserved, shared, benchmark, loopback, link-local, multicast, and public addresses.
+- Metadata-only inventory on 19 December 2026 00:27 did not open, hash, parse, execute, or delete unknown files. Historical ISOs `INV-0009`, `INV-0011`, `INV-0012`, and `INV-0013` remain. Cleanup is proposed and waiting for approval.
+- `data/sandbox/guest.pass`, `.env`, and `data/keys` are gitignored and untracked. Leak scans of source, reports, logs, and live `INV-0036` API/report responses found no secret values. Windows ACLs still grant `BUILTIN\Users` modify on `guest.pass` and `.env`.
+- Authenticated dashboard E2E on `http://127.0.0.1:5173`: invalid sign-in showed “Invalid username or password”; valid sign-in reached Command Centre; Submit without fresh reused the current completed hash match; **Request fresh analysis** queued `INV-0036`, which then showed progress, findings, scanner coverage, and the documentation IP; the HTML report downloaded; unknown upload showed the synthetic-only rejection under Submit. After `INV-0036` completed, a later Submit without fresh reused `INV-0036`.
+- After `INV-0036` and the later dashboard checks, `sentinel-analysis` was powered off, NICs none, clipboard/drag-and-drop/USB off, no shared folders, current state unmodified, snapshot `clean` UUID `fa52777c-1ea1-4e7e-bedb-7fe18aa01683`. Defender real-time protection remained enabled.
+- Backend pytest: 41 passed. Frontend vitest: 2 passed. Frontend `tsc` and production build passed.
 
-## Measured earlier results that still stand
+## Phase 1 results that still stand
 
-1,000-file seeded fixture set `synthetic-2026-1000`, external scanners not included, duration 4.269 seconds, 234.24 files/second:
+- Synthetic-only mode rejects unknown uploads and URL fetches with 403. Approved samples are the labelled fixture and current `demo-fixture.py`.
+- Preflight fails closed if snapshot identity or current VM state does not match `clean`.
+- Guest readiness requires Guest Additions and the guest service. The manager retries a failed boot up to three times after restoring `clean`. Isolation was not weakened.
+- Host YARA, ClamAV, Bandit, and Gitleaks remain absent from the Windows PATH. Guest YARA 4.5.0 is present.
 
-| Task | TP | FP | TN | FN | Precision | Recall | F1 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| Secrets | 150 | 0 | 850 | 0 | 1.0 | 1.0 | 1.0 |
-| Static indicators | 100 | 0 | 900 | 0 | 1.0 | 1.0 | 1.0 |
-| Extension mismatch | 50 | 0 | 950 | 0 | 1.0 | 1.0 | 1.0 |
+## Failed or limited
 
-These figures describe that fixture set and these rules. They are not a field measurement of malware detection.
+- Intermittent Hyper-V boot stalls from Phase 1 were not reproduced in the ten-run series. The stall cause is not fully removed. Retries remain in place.
+- Guest `/var/lib/clamav/bytecode.cvd` is 0 bytes, so the system ClamAV database failed to load. freshclam and external signature download were not used. Readable `main.cvd` and `daily.cvd` were copied to `/opt/sentinel/clamdb`. Signatures were not updated.
+- Guest `sentinel` cannot sudo without a password, so the system ClamAV database was not repaired in place.
+- Coverage remains reduced because Gitleaks is unavailable and Bandit skips `evidence.bin`.
+- Historical inbox leftovers from December 2026 were not deleted.
 
-## Failed or incomplete
+## Not started
 
-- A fresh API Submit of current `demo-fixture.py` reused completed `INV-0012` because the SHA-256 already existed. That reuse did not start a new VM job. The current demo file was still scanned in the guest through a direct manager run.
-- Guest `sentinel` cannot `sudo` without a password, so guest GRUB or cloud-init leftovers were not edited.
-- ClamAV completion is not listed in the sandbox export. Guest `clamscan` is installed. Live exports for the inert fixtures contained no ClamAV finding and no export error.
-- The network scanner classified `203.0.113.50` as private. That address is documentation TEST-NET-3.
-- Historical evidence ISOs `INV-0009`, `INV-0011`, `INV-0012`, and `INV-0013` remain under `data\sandbox\inbox\`. Phase 1 cleanup removed only this phase's transfer files.
-
-## Not tested or not started
-
-- Acquisition VM, URL download, dynamic analysis, worker-contract split, crash-block recovery, four-way malware verdict, and prompt-injection fixtures. Those are later phases.
-- Gitleaks, Trivy, Semgrep, and Bandit were not installed.
-- Playwright signed-in UI automation was not run. Analysis Lab copy was updated; signed-in behaviour was verified through the API.
-- Host YARA/ClamAV remain absent from the Windows PATH.
-- Repeating an upload of a completed hash still returns the existing investigation.
+- Acquisition VM, URL download, dynamic analysis, worker-contract split, crash-block recovery, four-way malware verdict, and prompt-injection fixtures.
 
 ## Startup
 

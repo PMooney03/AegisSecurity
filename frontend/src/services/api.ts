@@ -6,6 +6,18 @@ export class ApiError extends Error {
   }
 }
 
+function formatDetail(detail: unknown): string {
+  if (!detail) return "";
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((item) => (item && typeof item === "object" && "msg" in item ? String((item as { msg: string }).msg) : String(item)))
+      .filter(Boolean)
+      .join(" ");
+  }
+  return "The request could not be completed.";
+}
+
 function csrfToken(): string {
   const row = document.cookie.split("; ").find((item) => item.startsWith("sentinel_csrf="));
   return row ? decodeURIComponent(row.split("=").slice(1).join("=")) : "";
@@ -21,7 +33,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
     let detail = response.statusText;
     try {
       const payload = await response.json();
-      detail = payload.detail || detail;
+      detail = formatDetail(payload.detail) || detail;
     } catch {
       detail = response.statusText;
     }

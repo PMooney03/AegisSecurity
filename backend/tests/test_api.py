@@ -97,8 +97,8 @@ def test_demo_fixture_upload_is_blocked_without_a_verified_sandbox(client: TestC
         assert body["findings"] == []
         again = client.post("/api/investigations/upload", files={"file": ("demo-fixture.py", payload, "text/plain")}, headers=client.csrf)
         assert again.status_code == 200, again.text
-        assert again.json()["public_id"] == body["public_id"]
-        assert again.json()["reused"] is True
+        assert again.json()["public_id"] != body["public_id"]
+        assert again.json()["reused"] is False
 
 
 def test_path_traversal_filename_is_rejected(client: TestClient):
