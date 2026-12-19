@@ -26,7 +26,9 @@ No production credential is hard-coded. The admin password and the HMAC keys com
 
 `sentinel-analysis` is provisioned and isolated on this workstation. Preflight requires the VM, snapshot `clean`, a recorded snapshot UUID that matches the live snapshot, an unmodified current state, no NIC, no shared folders, and clipboard, drag-and-drop, and USB off. If any mandatory check fails, analysis stays blocked.
 
-This development PC is synthetic-only. The API and worker reject unknown samples and external URL fetches. Approved local samples are the labelled fixture and `demo-fixture.py`. Virtual disks still store those bytes on this PC while a job runs. Defender stays enabled.
+This development PC is synthetic-only. The API and worker reject unknown samples and public internet URL fetches. Approved local samples are the labelled fixture, `demo-fixture.py`, and the localhost fixture URL `http://127.0.0.1:8765/demo-fixture.py`. The control-plane API does not download URL samples. Virtual disks still store those bytes on this PC while a job runs. Defender stays enabled.
+
+The acquisition VM was not built on this development PC. A guest that cannot reach the host cannot fetch the localhost fixture, and giving that guest host or LAN reach would weaken isolation. URL jobs stage the fixture under `data/sandbox/acquisition` and delete that staging copy after the job. Historical transfer leftovers are not deleted.
 
 Guest control is a host-initiated channel. It is not exposed to the guest as a listening management interface, but it is still a privileged host operation. Findings are copied only after preflight and after Guest Additions and the guest service are ready.
 
@@ -34,7 +36,9 @@ Guest control is a host-initiated channel. It is not exposed to the guest as a l
 
 A YARA or ClamAV match is a signature hit. A string or AST match is a potential indicator. Correlation raises investigation priority. The malware verdict is a separate field from the risk score, analysis coverage, and infrastructure security status. None of these prove that a file is malware in every case, and `no_threats_detected` is not proof that it is safe. Incomplete coverage is inconclusive.
 
-Signature maintenance is a separate job. It does not attach a network adapter to the analysis VM. This development PC does not download new signature databases in Phase 3.
+Signature maintenance is a separate job. It does not attach a network adapter to the analysis VM. This development PC does not download new signature databases.
+
+URL reputation uses local checks only. Confidential URLs are not sent to a third party. If reputation cannot complete under that rule, the sample is not downloaded.
 
 ## Reporting a vulnerability
 

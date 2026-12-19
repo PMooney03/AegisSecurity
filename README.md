@@ -11,7 +11,8 @@ Both of them are on **Analysis Lab**. They look similar. They do different jobs.
 | Button | What you use it for |
 | --- | --- |
 | **Run labelled fixture** | Practice. It scans a sample that is already built in, on this PC. No virtual machine. Use it to learn the screens. |
-| **Submit** | The VM scan. On this development PC only `demo-fixture.py` is accepted. SENTINEL sends that inert file into an offline virtual machine, reads it there, brings the results back, and shuts the machine down. Unknown files and external URLs are rejected. |
+| **Submit** | The VM scan. On this development PC only `demo-fixture.py` is accepted. SENTINEL sends that inert file into an offline virtual machine, reads it there, brings the results back, and shuts the machine down. Unknown files are rejected. |
+| **Fetch localhost fixture** | The URL scan on this development PC. Only `http://127.0.0.1:8765/demo-fixture.py` is accepted. The browser and API do not download it. The worker fetches that localhost fixture after local reputation checks, then the offline analysis VM reads it. Public internet URLs are rejected. |
 
 Press **Submit** once. A line appears under that button with a code like `INV-0012`. Click the code. That page is the result.
 

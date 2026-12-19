@@ -298,10 +298,108 @@ def submit_demo_fixture(session, user, keys, settings, worker, fresh: bool = Fal
     return submit_sandbox(session, user, keys, settings, worker, content, DEMO_FIXTURE_NAME, fresh=fresh)
 
 
-def submit_url(session, user, keys, settings, url: str) -> Investigation:
-    _ = (session, user, keys)
-    reject_external_url(url, settings)
-    raise SampleRejected("External URL intake is not available")
+def submit_url(session, user, keys, settings, url: str, worker=None, fresh: bool = False) -> Investigation:
+    from app.acquisition.reputation import assess_url
+
+    reputation = assess_url(url, settings)
+    if not reputation.allowed:
+        raise SampleRejected(reputation.reason)
+    worker = as_worker(worker, settings)
+    investigation = Investigation(
+        public_id=allocate(session, "investigation", "INV"),
+        state="submitted",
+        origin="url",
+        sandbox_required=True,
+        title="localhost fixture URL",
+        submitted_by_id=user.id,
+    )
+    session.add(investigation)
+    session.flush()
+    record_audit(session, keys, user.username, "investigation.submit", investigation.public_id, "recorded", {"origin": "url", "reputation": reputation.as_dict()})
+    move(investigation, "validating")
+    if investigations_blocked(settings.data_dir, settings.environment):
+        recovery = read_recovery_state(settings.data_dir)
+        investigation.block_reason = "Analysis blocked until crash recovery verifies cleanup and isolation: " + str(recovery.get("reason") or "recovery required")
+        investigation.malware_verdict = "inconclusive"
+        investigation.malware_verdict_detail = "Isolation failure before analysis. The malware verdict is inconclusive."
+        investigation.infrastructure_status = "critical"
+        investigation.infrastructure_detail = "Crash recovery has not verified cleanup and isolation."
+        move(investigation, "blocked_by_security_control")
+        record_audit(session, keys, user.username, "investigation.block", investigation.public_id, "blocked", {"recovery": recovery.get("reason")})
+        return investigation
+    preflight = worker.preflight()
+    session.add(
+        SandboxRun(
+            investigation_id=investigation.id,
+            phase="preflight",
+            passed=preflight.passed,
+            controls=[item.as_dict() for item in preflight.controls],
+            detail="Mandatory isolation checks completed" if preflight.passed else "One or more mandatory isolation checks failed",
+        )
+    )
+    record_audit(session, keys, user.username, "sandbox.preflight", investigation.public_id, "passed" if preflight.passed else "blocked", preflight.as_dict())
+    if not preflight.passed:
+        failed = [item.name for item in preflight.controls if item.mandatory and item.status != "pass"]
+        investigation.block_reason = "Analysis blocked. Mandatory sandbox controls did not pass: " + ", ".join(failed)
+        investigation.malware_verdict = "inconclusive"
+        investigation.malware_verdict_detail = "Isolation failure before analysis. The malware verdict is inconclusive."
+        investigation.infrastructure_status = "critical"
+        investigation.infrastructure_detail = "A mandatory isolation check failed before analysis."
+        move(investigation, "blocked_by_security_control")
+        record_audit(session, keys, user.username, "investigation.block", investigation.public_id, "blocked", {"controls": failed})
+        return investigation
+    move(investigation, "queued")
+    session.add(Job(kind="url_acquisition", payload={"investigation_id": investigation.id, "url": url, "fresh": fresh}, status="queued"))
+    _ = fresh
+    return investigation
+
+
+def process_url_job(session, job: Job, keys: KeyRing, settings: Settings, worker) -> None:
+    from app.acquisition.fetch import fetch_approved_fixture
+
+    investigation = session.get(Investigation, job.payload["investigation_id"])
+    if investigation is None or investigation.state in {"cancelled", "blocked_by_security_control", "completed"}:
+        job.status = "done"
+        job.finished_at = utcnow()
+        return
+    if investigations_blocked(settings.data_dir, settings.environment):
+        job.status = "queued"
+        job.started_at = None
+        return
+    url = str((job.payload or {}).get("url") or "")
+    staging = settings.data_dir / "sandbox" / "acquisition" / investigation.public_id
+    try:
+        reject_external_url(url, settings)
+        content, filename, content_type = fetch_approved_fixture(url, settings)
+        staging.mkdir(parents=True, exist_ok=True)
+        sample_path = staging / "sample.bin"
+        sample_path.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        evidence = EvidenceItem(
+            public_id=allocate(session, "evidence", "EVD"),
+            investigation_id=investigation.id,
+            original_filename=safe_filename(filename),
+            stored_name=investigation.public_id,
+            sha256=digest,
+            size=len(content),
+            file_type=Path(filename).suffix.lstrip("."),
+            source="url",
+            submitted_by_id=investigation.submitted_by_id,
+        )
+        session.add(evidence)
+        session.flush()
+        record_audit(session, keys, "worker", "url.acquire", investigation.public_id, "recorded", {"sha256": digest, "size": len(content), "content_type": content_type, "control_plane_download": False})
+        process_sandbox_job(session, job, keys, settings, worker)
+    except SampleRejected as exc:
+        investigation.malware_verdict = "inconclusive"
+        investigation.malware_verdict_detail = "URL reputation or local fixture fetch failed before a sample existed."
+        _fail(session, investigation, keys, str(exc))
+        job.status = "failed"
+        job.error = str(exc)
+        job.finished_at = utcnow()
+    finally:
+        if job.status != "queued":
+            _cleanup_acquisition_staging(staging)
 
 
 def _host_analysis(session, user, keys, settings, content: bytes, filename: str, origin: str, title: str) -> Investigation:
@@ -853,7 +951,20 @@ def _fail(session, investigation, keys, reason: str) -> None:
 
 
 def _evidence_path(settings: Settings, evidence: EvidenceItem) -> Path:
+    if evidence.source == "url":
+        return settings.data_dir / "sandbox" / "acquisition" / evidence.stored_name / "sample.bin"
     return settings.data_dir / "evidence" / evidence.stored_name / "original.bin"
+
+
+def _cleanup_acquisition_staging(staging: Path) -> None:
+    sample = staging / "sample.bin"
+    try:
+        if sample.exists():
+            sample.unlink()
+        if staging.exists() and not any(staging.iterdir()):
+            staging.rmdir()
+    except OSError:
+        return
 
 
 def _cleanup_transfer_media(iso_path: Path) -> None:

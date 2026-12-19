@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     sentinel_max_upload_mb: int = 50
     sentinel_synthetic_only: bool = True
     sentinel_worker: str = "local"
+    sentinel_fixture_port: int = 8765
 
     @property
     def bind_host(self) -> str:

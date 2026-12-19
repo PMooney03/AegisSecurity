@@ -22,8 +22,8 @@ REJECT_SAMPLE = (
     "Unknown or external samples are rejected. Use Run labelled fixture or demo-fixture.py."
 )
 REJECT_URL = (
-    "External URL fetches are rejected on this development PC. "
-    "The API does not download remote files. Use Run labelled fixture or demo-fixture.py."
+    "Public internet sample URLs are rejected on this development PC. "
+    "The API does not download remote files. Use the localhost fixture URL or demo-fixture.py."
 )
 
 
@@ -75,12 +75,14 @@ def assert_approved_sample(content: bytes, settings: Settings | None = None) -> 
 
 
 def reject_external_url(url: str | None = None, settings: Settings | None = None) -> None:
-    _ = url
-    if synthetic_only_enabled(settings):
-        raise SampleRejected(REJECT_URL)
+    from app.acquisition.reputation import assess_url
+
+    result = assess_url(url or "", settings)
+    if not result.allowed:
+        raise SampleRejected(result.reason or REJECT_URL)
 
 
-def approved_fixture_catalog() -> list[dict[str, str | int]]:
+def approved_fixture_catalog(settings: Settings | None = None) -> list[dict[str, str | int]]:
     items = [
         {
             "name": LABELLED_FIXTURE_NAME,
@@ -100,4 +102,14 @@ def approved_fixture_catalog() -> list[dict[str, str | int]]:
                 "path": DEMO_FIXTURE_NAME,
             }
         )
+    from app.acquisition.reputation import approved_fixture_url
+
+    items.append(
+        {
+            "name": "localhost-demo-fixture",
+            "sha256": _digest(path.read_bytes()) if path.is_file() else "",
+            "size": path.stat().st_size if path.is_file() else 0,
+            "path": approved_fixture_url(settings),
+        }
+    )
     return items

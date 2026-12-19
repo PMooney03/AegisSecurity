@@ -25,8 +25,11 @@ export function AnalysisLab() {
   const [uploadMessage, setUploadMessage] = useState<{ id: string; text: string } | null>(null);
   const [uploadError, setUploadError] = useState("");
   const [fixtureMessage, setFixtureMessage] = useState("");
+  const [urlMessage, setUrlMessage] = useState<{ id: string; text: string } | null>(null);
+  const [urlError, setUrlError] = useState("");
   const [fresh, setFresh] = useState(false);
   const scanners = useGet<any>("scanners", "/api/scanners");
+  const fixtures = useGet<any>("fixtures", "/api/investigations/fixtures");
   const synthetic = useMutation({
     mutationFn: () => api<any>("/api/investigations/synthetic", { method: "POST" }),
     onSuccess: (data) => {
@@ -59,7 +62,7 @@ export function AnalysisLab() {
     <div className="space-y-4">
       <header>
         <h1 className="text-2xl">Analysis Laboratory</h1>
-        <p className="text-sm text-muted">This development PC is synthetic-only. Unknown files and external URLs are rejected by the API. Approved paths are the labelled fixture and demo-fixture.py. Virtual disks still store those bytes on this PC. Defender stays enabled. Synthetic runs are labelled and excluded from Command Centre totals.</p>
+        <p className="text-sm text-muted">This development PC is synthetic-only. Unknown files and public internet URLs are rejected. The approved URL is the localhost fixture. The browser and API do not download that file; the worker fetches it after local reputation checks. Virtual disks still store those bytes on this PC. Defender stays enabled.</p>
       </header>
       <Panel title="Submit an approved fixture for sandboxed analysis">
         <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-3">
@@ -77,6 +80,34 @@ export function AnalysisLab() {
           </p>
         )}
         {uploadError && <p className="mt-3 text-sm text-critical">{uploadError}</p>}
+      </Panel>
+      <Panel title="Submit the localhost fixture URL">
+        <form
+          onSubmit={async (event) => {
+            event.preventDefault();
+            const input = event.currentTarget.elements.namedItem("url") as HTMLInputElement;
+            setUrlError("");
+            try {
+              const result = await api<any>(`/api/investigations/url?fresh=${fresh ? "true" : "false"}`, { method: "POST", body: JSON.stringify({ url: input.value }) });
+              setUrlMessage({ id: result.public_id, text: `${result.state.replaceAll("_", " ")}. ${result.block_reason || ""}`.trim() });
+              client.invalidateQueries();
+            } catch (error) {
+              setUrlMessage(null);
+              setUrlError(error instanceof Error ? error.message : "URL intake failed");
+            }
+          }}
+          className="space-y-3"
+        >
+          <input name="url" defaultValue={fixtures.data?.fixture_url || "http://127.0.0.1:8765/demo-fixture.py"} className="w-full rounded-lg border border-line bg-ink px-3 py-2 text-sm" />
+          <button className="rounded-lg bg-teal px-3 py-2 text-sm font-medium text-ink">Fetch localhost fixture</button>
+        </form>
+        <p className="mt-3 text-sm text-muted">Only {fixtures.data?.fixture_url || "the localhost fixture URL"} is accepted. Public URLs are rejected without a download. An acquisition VM was not built on this PC.</p>
+        {urlMessage && (
+          <p className="mt-3 text-sm text-slate-200">
+            <Link className="text-teal" to={`/investigations/${urlMessage.id}`}>{urlMessage.id}</Link> {urlMessage.text}
+          </p>
+        )}
+        {urlError && <p className="mt-3 text-sm text-critical">{urlError}</p>}
       </Panel>
       <Panel title="Synthetic demonstration">
         <button className="rounded-lg border border-teal px-3 py-2 text-sm text-teal" onClick={() => synthetic.mutate()}>Run labelled fixture</button>
@@ -420,6 +451,10 @@ export function SandboxPage() {
           </div>
         ))}
         <button className="mt-3 text-sm text-teal" onClick={() => api("/api/sandbox/preflight", { method: "POST" }).then(() => client.invalidateQueries())}>Run preflight again</button>
+      </Panel>
+      <Panel title="Acquisition VM">
+        <p className="text-sm leading-6 text-slate-300">{query.data?.acquisition?.limitation || "The acquisition VM is not present on this development PC."}</p>
+        <p className="mt-2 text-sm text-muted">Present: {String(Boolean(query.data?.acquisition?.present))}. Public download: {String(Boolean(query.data?.acquisition?.public_download))}.</p>
       </Panel>
       <Panel title="Signature maintenance">
         <p className="text-sm leading-6 text-slate-300">{query.data?.signatures?.limitation || "Signature updates stay offline. The analysis VM is not given a network adapter."}</p>

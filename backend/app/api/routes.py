@@ -234,8 +234,9 @@ def fixtures(user: User = Depends(current_user)):
     _ = user
     return {
         "synthetic_only": synthetic_only_enabled(),
-        "approved": approved_fixture_catalog(),
-        "note": "This development PC accepts only approved harmless fixtures. External URLs are not fetched. Virtual disks still store sample bytes on this PC. Defender stays enabled.",
+        "approved": approved_fixture_catalog(get_settings()),
+        "fixture_url": __import__("app.acquisition.reputation", fromlist=["approved_fixture_url"]).approved_fixture_url(),
+        "note": "This development PC accepts only approved harmless fixtures. Public internet URLs are not fetched. The approved URL is the localhost fixture. Virtual disks still store sample bytes on this PC. Defender stays enabled.",
     }
 
 
@@ -255,14 +256,16 @@ def demo(fresh: bool = False, user: User = Depends(require_csrf), writer: User =
 
 
 @router.post("/investigations/url")
-def url_intake(body: UrlBody, user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
+def url_intake(body: UrlBody, fresh: bool = False, user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
     settings = get_settings()
     try:
-        submit_url(db, writer, keyring(settings), settings, body.url)
+        investigation = submit_url(db, writer, keyring(settings), settings, body.url, _worker(), fresh=fresh)
     except SampleRejected as exc:
-        record_audit(db, keyring(settings), writer.username, "investigation.reject", "url", "rejected", {"reason": "synthetic-only"})
+        record_audit(db, keyring(settings), writer.username, "investigation.reject", "url", "rejected", {"reason": "synthetic-only", "third_party_lookup": False, "downloaded": False})
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-    raise HTTPException(status_code=403, detail="External URL intake is not available")
+    detail = investigation_detail(db, investigation.public_id)
+    detail["reused"] = False
+    return detail
 
 
 @router.post("/investigations/upload")
@@ -426,6 +429,7 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
         "recovery": recovery,
         "worker": worker.describe(),
         "signatures": worker.signature_status(),
+        "acquisition": __import__("app.acquisition.status", fromlist=["acquisition_status"]).acquisition_status(),
         "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs],
     }
 

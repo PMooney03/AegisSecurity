@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from app.acquisition.fixture_server import start_fixture_server, stop_fixture_server
 from app.api.routes import router
 from app.core.config import get_settings
 from app.core.database import database_backend, ensure_schema, get_engine, reset_engine
@@ -97,9 +98,11 @@ def create_app() -> FastAPI:
                 session.commit()
             thread = threading.Thread(target=worker_loop, args=(stop,), name="sentinel-worker", daemon=True)
             thread.start()
+            start_fixture_server(settings)
         UP.set(1)
         yield
         stop.set()
+        stop_fixture_server()
         UP.set(0)
 
     app = FastAPI(title="SENTINEL", version="0.1.0", lifespan=lifespan)

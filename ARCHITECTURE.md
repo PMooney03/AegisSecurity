@@ -17,7 +17,7 @@ flowchart LR
   api --> ollama[Optional_Ollama]
 ```
 
-The trusted application stores evidence outside the web root, under `data/evidence/<random>/original.bin`. The browser never receives that path. Reports are generated on the host from validated finding records.
+The trusted application stores uploaded evidence outside the web root, under `data/evidence/<random>/original.bin`. URL jobs stage the localhost fixture under `data/sandbox/acquisition/<investigation>/sample.bin` and delete that staging copy after the job. The browser never receives those paths. Reports are generated on the host from validated finding records.
 
 ## Trust boundary
 
@@ -32,6 +32,8 @@ If VirtualBox cannot show a VM that satisfies those checks, the investigation st
 A sandbox investigation can reach `completed` after the evidence hash still matches and the report was written. Snapshot restore is recorded separately. If restore fails after a malware verdict exists, the verdict is kept and infrastructure security status is set to critical. The synthetic path does not use the VM, so restoration is not applicable and is not reported as passed.
 
 The dashboard and API talk to a worker contract. The local VirtualBox worker is the first implementation. A remote-worker slot is present and is not configured on this development PC. Results are shown as three fields: malware verdict, analysis coverage, and infrastructure security status. The numeric score remains supporting detail.
+
+On this development PC, URL intake accepts only the localhost fixture. Local reputation runs before the worker fetch. Public internet URLs are rejected. The acquisition VM was not built here, because fetching the localhost fixture from a guest would require host reach. The analysis VM stays without a network adapter.
 
 ## Original engines
 

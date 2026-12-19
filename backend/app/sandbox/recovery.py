@@ -103,6 +103,27 @@ def cleanup_interrupted_transfer_media(data_dir: Path) -> dict:
     return {"cleaned": cleaned, "preserved": preserved}
 
 
+def _cleanup_acquisition_media(data_dir: Path) -> list[str]:
+    folder = data_dir / "sandbox" / "acquisition"
+    cleaned: list[str] = []
+    if not folder.exists():
+        return cleaned
+    for path in sorted(folder.iterdir(), key=lambda item: item.name):
+        if not path.name.startswith("INV-"):
+            continue
+        sample = path / "sample.bin" if path.is_dir() else path
+        try:
+            if sample.exists() and sample.is_file():
+                sample.unlink()
+                cleaned.append(f"acquisition/{path.name}/sample.bin")
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+                cleaned.append(f"acquisition/{path.name}")
+        except OSError:
+            continue
+    return cleaned
+
+
 def recover_sandbox(manager: SandboxManager) -> dict:
     data_dir = manager.data_dir
     write_recovery_state(
@@ -117,6 +138,7 @@ def recover_sandbox(manager: SandboxManager) -> dict:
     powered, power_detail = manager.power_off()
     restored, restore_detail = manager.restore()
     cleanup = cleanup_interrupted_transfer_media(data_dir)
+    cleanup["cleaned"].extend(_cleanup_acquisition_media(data_dir))
     preflight = manager.preflight()
     passed = bool(powered and restored and preflight.passed)
     reason = "Cleanup and isolation verified" if passed else "; ".join(
