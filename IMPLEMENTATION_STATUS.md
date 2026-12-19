@@ -1,35 +1,30 @@
 # Implementation status
 
-Updated 19 December 2026 from commands run on this workstation during Phase 4. Results below are marked verified, failed, or untested. Times are Europe/Dublin.
+Updated 19 December 2026 from commands run on this workstation during Phase 5. Results below are marked verified, failed, or untested. Times are Europe/Dublin.
 
-## Phase 4 verified
+## Phase 5 verified
 
-- Branch `cursor/phase-1-baseline-d4cb`. Phase 5, extra scanners, dynamic analysis, public URL download, malware download, unknown-sample execution, Defender changes, isolation weakening, historical-evidence deletion, and ACL changes were not started.
-- URL reputation uses local checks only. Confidential URLs are not sent to a third party. Reputation results record `third_party_lookup: false` and `downloaded: false`.
-- This development PC accepts only the localhost fixture URL `http://127.0.0.1:8765/demo-fixture.py`. Public internet URLs, LAN destinations, cloud metadata destinations, credentialed URLs, and other localhost paths are rejected with 403. The control-plane API does not download samples.
-- A loopback fixture server on port 8765 serves only `/demo-fixture.py`. It returned HTTP 200 during the live check.
-- The worker, not the browser or API, fetches the approved localhost fixture after reputation. The fetch refuses redirects and proxies, checks the approved sample hash, and stages the bytes under `data/sandbox/acquisition/<INV>/sample.bin`. URL jobs do not write `original.bin` into the evidence vault.
-- Analysis still runs in the offline VM. Export hash match, evidence verification, snapshot restore, and current-job ISO cleanup still apply. After the job, acquisition staging and the current-job ISO are deleted.
-- Live public URL `https://example.test/sample.bin` returned 403 and was not downloaded.
-- Live localhost fixture investigation `INV-0040` completed. Origin `url`. Malware verdict suspicious, analysis coverage reduced, infrastructure status healthy. SHA-256 `0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b`. YARA completed with detection true and finding count 1. Evidence verified. Snapshot restored.
-- After `INV-0040`, `INV-0040.iso` was absent, acquisition `sample.bin` was absent, and no `demo-fixture.py` copy appeared in Downloads, Desktop, or Documents. Historical leftovers remain: `INV-0009.iso`, `INV-0011.iso`, `INV-0012.iso`, `INV-0013.iso`, and the matching inbox folders. `INV-0012\findings.json` was not deleted.
-- After `INV-0040`, `sentinel-analysis` was powered off, `nic1` none, clipboard and drag-and-drop disabled, USB off, snapshot `clean` UUID `fa52777c-1ea1-4e7e-bedb-7fe18aa01683`, and no evidence medium attached.
-- `/api/health` reported PostgreSQL, synthetic-only mode, and `recovery_blocked: false`. Defender real-time protection remained enabled. `guest.pass` and `.env` ACLs were not changed.
-- The investigations page was not redesigned. Analysis Lab gained a localhost URL form. Sandbox Control Centre shows that the acquisition VM is absent.
-- Backend pytest: 84 passed. Frontend vitest: 2 passed. Frontend `tsc` and production build passed.
+- Branch `cursor/phase-1-baseline-d4cb`. Dynamic behaviour checks run only inside `sentinel-analysis`. The Windows host does not execute samples. Only the approved fixture hashes are executed in the guest. Unknown files, malware, public sample downloads, Defender changes, isolation weakening, historical-evidence deletion, and ACL changes were not done.
+- Gitleaks was not present on the Windows host or in the analysis VM at the start of this work. Official Gitleaks 8.30.1 for Linux x64 was checksum-verified on the host, then the binary and official default rules were copied into the offline analysis VM. The VM was not given a network adapter. Host Gitleaks remains absent, so submitted content is scanned only inside the guest.
+- The clean snapshot was retaken after the guest image changed. Current snapshot `clean` UUID is `3bd19ec6-fc8c-41d5-bbcf-79d5a80efa79`. After restore, guest Gitleaks reported `8.30.1` and `/opt/sentinel/bin/gitleaks.toml` was present. `nic1` remained `none`.
+- Live approved `demo-fixture.py` investigation `INV-0044` completed. SHA-256 `0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b`. Malware verdict suspicious, analysis coverage reduced, infrastructure status healthy. Evidence hash verified. Snapshot restored.
+- Gitleaks 8.30.1 ran inside the guest for `INV-0044`: available true, executed true, status completed, duration 608 ms, detection false, finding count 0. A separate guest diagnostic copied the same approved fixture into the offline VM and confirmed Gitleaks scanned those bytes. The fixture token is a labelled placeholder whose entropy is below the official AWS rule threshold, so Gitleaks reported no leak. SENTINEL's built-in secrets scanner still recorded the cloud-key pattern.
+- Dynamic check for `INV-0044` completed in the guest: exit code 0, host execution false, network sockets 0, work directory removed, finding `DYN-QUIET`. Correlation `BEHAV-STATIC-001` matched.
+- After `INV-0044`, current-job ISO media was absent. Historical leftovers remain: `INV-0009`, `INV-0011`, `INV-0012`, `INV-0013`, and the matching ISO files.
+- `/api/health` reported PostgreSQL, synthetic-only mode, and `recovery_blocked: false`. Sandbox preflight passed, including no NIC and recorded snapshot identity. Defender real-time protection remained enabled. `guest.pass` and `.env` ACLs were not changed.
+- Dashboard, investigation page, and reports show behaviour, reliability notes, and the physical-disk fact.
+- Backend pytest: 92 passed. Frontend vitest: 2 passed. Frontend `tsc` and production build passed.
 
-## Phase 3 results that still stand
+## Phase 4 results that still stand
 
-- The dashboard, API, and investigation workflow talk to a worker contract. The local VirtualBox worker is the first implementation. A remote-worker slot is present and is not configured on this development PC.
-- Investigations persist and display three separate fields: malware verdict, analysis coverage, and infrastructure security status. The numeric score remains supporting detail.
-- Incomplete required coverage is inconclusive. Reduced optional coverage cannot produce `no_threats_detected`. A YARA canary match is suspicious, not malicious.
-- Signature maintenance remains an offline check. No network adapter is attached to the analysis VM.
+- URL reputation uses local checks only. Confidential URLs are not sent to a third party. This development PC accepts only the localhost fixture URL `http://127.0.0.1:8765/demo-fixture.py`. Public internet URLs are rejected. The control-plane API does not download samples.
+- The worker fetches the approved localhost fixture after reputation, checks the approved hash, and deletes acquisition staging after the job.
 
 ## Failed or limited
 
-- The acquisition VM was not built. A guest that cannot reach the host cannot fetch the required localhost fixture, and giving that guest host or LAN reach would weaken isolation. Public internet sample URLs were not downloaded.
-- Acquisition-VM preflight is recorded as not applicable because that VM is absent. Analysis preflight still requires no NIC.
-- Coverage remains reduced because Gitleaks is unavailable and Bandit skips the guest evidence file name.
+- The acquisition VM was not built. A guest that cannot reach the host cannot fetch the required localhost fixture, and giving that guest host or LAN reach would weaken isolation.
+- Coverage remains reduced because Bandit is not installed in the analysis VM. After the guest scan uses the original `.py` filename, Bandit is reported unavailable instead of skipped.
+- Trivy was not installed.
 - Signature databases were not updated.
 - Historical inbox leftovers from December 2026 were not deleted.
 - Windows ACLs on `guest.pass` and `.env` were not changed.
@@ -37,7 +32,7 @@ Updated 19 December 2026 from commands run on this workstation during Phase 4. R
 
 ## Not started
 
-- Phase 5, dynamic analysis, extra scanners, a remote analysis machine, and arbitrary external URL acquisition.
+- Acquisition VM construction, Trivy, public URL acquisition, signature-database download, and a remote analysis machine.
 
 ## Startup
 

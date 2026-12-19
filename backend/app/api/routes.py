@@ -430,6 +430,12 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
         "worker": worker.describe(),
         "signatures": worker.signature_status(),
         "acquisition": __import__("app.acquisition.status", fromlist=["acquisition_status"]).acquisition_status(),
+        "dynamic": {
+            "host_execution": False,
+            "guest_only": True,
+            "approved_fixtures_only": True,
+            "limitation": "Dynamic checks run only inside the offline analysis VM for approved harmless fixtures. Gitleaks runs in that same offline VM. Trivy was not installed.",
+        },
         "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs],
     }
 

@@ -7,6 +7,7 @@ REQUIRED_SCANNERS = {
     "sentinel-network",
     "yara",
     "clamscan",
+    "sentinel-dynamic",
 }
 SIGNATURE_SCANNERS = {"clamscan", "yara"}
 ACTIVE = {"low", "medium", "high", "critical"}
@@ -29,11 +30,14 @@ def assess_malware_verdict(
     if not analysis_completed:
         return "inconclusive", "Analysis did not complete, so the malware verdict is inconclusive."
     by_name = {str(item.get("name")): item for item in scanners}
-    required = REQUIRED_SCANNERS if sandbox_required else {name for name in REQUIRED_SCANNERS if name.startswith("sentinel-")}
+    required = REQUIRED_SCANNERS if sandbox_required else {name for name in REQUIRED_SCANNERS if name.startswith("sentinel-") and name != "sentinel-dynamic"}
     missing_required = [
         name
         for name in required
-        if name not in by_name or by_name[name].get("status") in {"failed", "timed_out", "unavailable"} or by_name[name].get("available") is False
+        if name not in by_name
+        or by_name[name].get("status") in {"failed", "timed_out", "unavailable", "skipped"}
+        or by_name[name].get("available") is False
+        or (name == "sentinel-dynamic" and by_name[name].get("executed") is False)
     ]
     if coverage_status == "incomplete" or missing_required:
         detail = "Required analysis coverage is incomplete"

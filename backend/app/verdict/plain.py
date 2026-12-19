@@ -9,6 +9,7 @@ SCANNER_LABELS = {
     "clamscan": "ClamAV",
     "bandit": "Bandit",
     "gitleaks": "Gitleaks",
+    "sentinel-dynamic": "Dynamic behaviour check",
 }
 
 

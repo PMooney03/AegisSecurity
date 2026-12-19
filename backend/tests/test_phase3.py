@@ -27,6 +27,7 @@ COMPLETE_SCANNERS = [
     {"name": "sentinel-network", "status": "completed", "available": True, "detection": False, "finding_count": 0},
     {"name": "yara", "status": "completed", "available": True, "detection": False, "finding_count": 0},
     {"name": "clamscan", "status": "completed", "available": True, "detection": False, "finding_count": 0},
+    {"name": "sentinel-dynamic", "status": "completed", "available": True, "executed": True, "detection": False, "finding_count": 0},
 ]
 
 

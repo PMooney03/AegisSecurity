@@ -143,6 +143,7 @@ const SCANNER_LABELS: Record<string, string> = {
   clamscan: "ClamAV",
   bandit: "Bandit",
   gitleaks: "Gitleaks",
+  "sentinel-dynamic": "Dynamic behaviour check",
 };
 
 function scannerSentence(row: any): string {
@@ -215,6 +216,17 @@ export function InvestigationPage() {
             {(item.correlations || []).length === 0 && <p className="text-sm text-muted">No correlation rule matched.</p>}
             {(item.correlations || []).map((row: any) => <p key={row.rule_id} className="mb-2 text-sm leading-6">{row.explanation}</p>)}
           </Panel>
+          <Panel title="Dynamic behaviour">
+            {!item.behaviour && <p className="text-sm text-muted">No guest behaviour record was stored for this investigation.</p>}
+            {item.behaviour && (
+              <>
+                <p className="text-sm leading-6 text-slate-200">{item.behaviour.reason}</p>
+                <p className="mt-2 text-sm text-muted">Executed in guest: {String(Boolean(item.behaviour.executed))}. Host execution: {String(Boolean(item.behaviour.host_execution))}. Exit code: {item.behaviour.exit_code ?? "none"}. Timed out: {String(Boolean(item.behaviour.timed_out))}.</p>
+                <p className="mt-2 text-sm text-muted">Child processes: {(item.behaviour.child_processes || []).length}. New files: {(item.behaviour.files_created || []).length}. Network sockets: {item.behaviour.network_sockets ?? 0}.</p>
+                {(item.behaviour.reliability || []).map((line: string) => <p key={line} className="mt-2 text-sm leading-6 text-slate-300">{line}</p>)}
+              </>
+            )}
+          </Panel>
           <Panel title="Supporting risk score">
             <p className="text-sm text-slate-300">{item.risk_score ?? "—"} · {item.risk_band || "not scored"}</p>
             <p className="mt-2 text-sm leading-6 text-slate-300">{item.risk_explanation || "No score has been produced."}</p>
@@ -223,6 +235,7 @@ export function InvestigationPage() {
             <p className="text-sm">{item.evidence?.filename || item.title}</p>
             <p className="mt-1 font-mono text-xs text-faint">{item.evidence?.sha256 || "Hash not recorded"}</p>
             <p className="mt-2 text-sm text-muted">{item.evidence_verified ? "Evidence hash verified." : "Evidence hash not verified."} {item.sandbox_restored === null ? "Sandbox restore was not used." : item.sandbox_restored ? "Snapshot restored." : "Snapshot was not restored."}</p>
+            {(item.limitations || []).map((line: string) => <p key={line} className="mt-2 text-sm leading-6 text-slate-300">{line}</p>)}
           </Panel>
           <Panel title="Related techniques">
             {(item.attack || []).length === 0 && <p className="text-sm text-muted">No technique in the local dataset matched these categories.</p>}
@@ -455,6 +468,10 @@ export function SandboxPage() {
       <Panel title="Acquisition VM">
         <p className="text-sm leading-6 text-slate-300">{query.data?.acquisition?.limitation || "The acquisition VM is not present on this development PC."}</p>
         <p className="mt-2 text-sm text-muted">Present: {String(Boolean(query.data?.acquisition?.present))}. Public download: {String(Boolean(query.data?.acquisition?.public_download))}.</p>
+      </Panel>
+      <Panel title="Dynamic analysis and extra scanners">
+        <p className="text-sm leading-6 text-slate-300">Approved fixtures may run only inside the offline analysis VM. The Windows host does not execute samples. Snapshot restore remains mandatory after every run.</p>
+        <p className="mt-2 text-sm text-muted">Gitleaks 8.30.1 is installed in the offline analysis VM with the official default rules. Trivy was not installed. The analysis VM still has no network adapter.</p>
       </Panel>
       <Panel title="Signature maintenance">
         <p className="text-sm leading-6 text-slate-300">{query.data?.signatures?.limitation || "Signature updates stay offline. The analysis VM is not given a network adapter."}</p>

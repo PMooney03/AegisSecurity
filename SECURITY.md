@@ -13,7 +13,7 @@ The platform is not a boundary against a hostile operator who controls the host,
 - Uploads are size-limited. Filenames containing a slash, a null, or `..` are rejected. Evidence bytes are stored under a random directory, not the original name.
 - Secrets are redacted before findings, reports, logs, and AI prompts are stored. Correlation fingerprints are HMAC values, not the secret.
 - Archives are inspected from the central directory. Entries that escape the archive, and archives over the file-count, size, or ratio limits, are rejected and not extracted.
-- Submitted files are not executed. Static indicators are described as indicators.
+- Submitted files are not executed on the Windows host. Approved fixtures may run only inside the offline analysis VM. Static indicators are described as indicators.
 - Sandbox preflight failure blocks untrusted analysis.
 - Reports are escaped for HTML and authenticated with HMAC-SHA256.
 - The audit chain and checkpoint are verified together.
@@ -29,6 +29,8 @@ No production credential is hard-coded. The admin password and the HMAC keys com
 This development PC is synthetic-only. The API and worker reject unknown samples and public internet URL fetches. Approved local samples are the labelled fixture, `demo-fixture.py`, and the localhost fixture URL `http://127.0.0.1:8765/demo-fixture.py`. The control-plane API does not download URL samples. Virtual disks still store those bytes on this PC while a job runs. Defender stays enabled.
 
 The acquisition VM was not built on this development PC. A guest that cannot reach the host cannot fetch the localhost fixture, and giving that guest host or LAN reach would weaken isolation. URL jobs stage the fixture under `data/sandbox/acquisition` and delete that staging copy after the job. Historical transfer leftovers are not deleted.
+
+Dynamic behaviour checks run only inside `sentinel-analysis`, still with no network adapter. Only approved fixture hashes are executed there. The clean snapshot is restored after every run. Gitleaks 8.30.1 and its official default rules were copied into the guest before the clean snapshot was retaken. Host Gitleaks stays absent, so submitted content is scanned only inside that VM. The analysis VM was not given a network adapter. Trivy was not installed.
 
 Guest control is a host-initiated channel. It is not exposed to the guest as a listening management interface, but it is still a privileged host operation. Findings are copied only after preflight and after Guest Additions and the guest service are ready.
 

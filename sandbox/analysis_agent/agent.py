@@ -1,7 +1,8 @@
 """Offline analysis agent. It reads an evidence file and writes findings JSON.
 
 The host copies this into the VM. It does not receive database credentials,
-and it does not enable a network connection.
+and it does not enable a network connection. Dynamic checks, when they run,
+execute only approved fixtures inside this guest.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 CANDIDATES = [Path("/mnt/evidence/evidence.bin"), Path("/opt/sentinel/inbox/evidence.bin")]
 OUTPUT = Path("/opt/sentinel/outbox/findings.json")
 TEMP_OUTPUT = Path("/opt/sentinel/outbox/findings.json.tmp")
+META_CANDIDATES = [Path("/mnt/evidence/meta.json"), Path("/opt/sentinel/inbox/meta.json")]
 
 
 def _scanner_record(execution) -> dict:
@@ -45,6 +47,20 @@ def _choose_source() -> Path | None:
     return next((path for path in CANDIDATES if path.is_file() and path.stat().st_size > 0), None)
 
 
+def _filename() -> str:
+    for path in META_CANDIDATES:
+        if not path.is_file():
+            continue
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeError):
+            continue
+        name = str(document.get("filename") or "").strip()
+        if name:
+            return Path(name).name[:180]
+    return "evidence.bin"
+
+
 def _write(document: dict) -> None:
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     TEMP_OUTPUT.write_text(json.dumps(document), encoding="utf-8")
@@ -61,13 +77,25 @@ def main() -> int:
         return 0
     content = source.read_bytes()
     digest = hashlib.sha256(content).hexdigest()
+    filename = _filename()
     findings = []
     scanners = []
+    behaviour = None
     try:
         sys.path.insert(0, "/opt/sentinel")
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from app.scanners.registry import scan_file
+        from dynamic import analyse_dynamic
 
-        executions = scan_file(source, b"guest-fingerprint", include_external=True)
+        scan_path = source
+        named = Path("/tmp/sentinel-scan") / filename
+        if filename and filename != "evidence.bin":
+            named.parent.mkdir(parents=True, exist_ok=True)
+            named.write_bytes(content)
+            scan_path = named
+        executions = scan_file(scan_path, b"guest-fingerprint", include_external=True)
+        if named.exists():
+            named.unlink()
         for execution in executions:
             scanners.append(_scanner_record(execution))
             for finding in execution.findings:
@@ -88,10 +116,13 @@ def main() -> int:
                         "remediation": finding.remediation,
                     }
                 )
+        behaviour, dynamic_scanner, dynamic_findings = analyse_dynamic(source, content, filename)
+        scanners.append(dynamic_scanner)
+        findings.extend(dynamic_findings)
     except Exception as exc:
-        _write({"evidence_sha256": digest, "findings": [], "errors": [exc.__class__.__name__], "scanners": scanners})
+        _write({"evidence_sha256": digest, "findings": [], "errors": [exc.__class__.__name__], "scanners": scanners, "behaviour": behaviour})
         return 1
-    _write({"evidence_sha256": digest, "findings": findings, "errors": [], "scanners": scanners})
+    _write({"evidence_sha256": digest, "findings": findings, "errors": [], "scanners": scanners, "behaviour": behaviour})
     return 0
 
 

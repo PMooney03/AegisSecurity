@@ -19,6 +19,7 @@ install -d -o sentinel -g sentinel \
   /opt/sentinel/outbox \
   /mnt/evidence
 cp /tmp/sentinel-agent.py /opt/sentinel/analysis_agent/agent.py
+if [ -f /tmp/sentinel-dynamic.py ]; then cp /tmp/sentinel-dynamic.py /opt/sentinel/analysis_agent/dynamic.py; fi
 if [ -d /tmp/sentinel-scanners ]; then cp -a /tmp/sentinel-scanners/. /opt/sentinel/app/scanners/; fi
 cp /tmp/sentinel-redact.py /opt/sentinel/app/core/redact.py
 cp /tmp/sentinel.yar /opt/sentinel/sandbox/rules/sentinel.yar

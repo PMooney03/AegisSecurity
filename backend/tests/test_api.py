@@ -28,6 +28,7 @@ def test_login_and_dashboard_are_real_zeros(client: TestClient):
     assert dashboard.status_code == 200
     body = dashboard.json()
     assert body["files_analysed"] == 0
+    assert "physical_disk_note" in body
     assert body["active_findings"] == 0
     assert body["sandbox"]["passed"] is False
     assert any(item["status"] != "pass" for item in body["sandbox"]["controls"])

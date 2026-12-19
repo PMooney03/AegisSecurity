@@ -17,6 +17,49 @@ from app.scanners.registry import scan_file
 from app.services.platform import _cleanup_transfer_media
 
 
+def _export_payload() -> str:
+    return json.dumps(
+        {
+            "evidence_sha256": "a" * 64,
+            "findings": [],
+            "errors": [],
+            "scanners": [
+                {
+                    "name": "clamscan",
+                    "version": "1.5.4",
+                    "available": True,
+                    "executed": True,
+                    "status": "completed",
+                    "detection": False,
+                    "finding_count": 0,
+                    "duration_ms": 1,
+                    "error": None,
+                }
+            ],
+            "behaviour": {
+                "executed": True,
+                "skipped": False,
+                "reason": "Approved fixture executed in the analysis VM.",
+                "interpreter": "/usr/bin/python3",
+                "exit_code": 0,
+                "timed_out": False,
+                "duration_ms": 1,
+                "stdout": "",
+                "stderr": "",
+                "files_created": [],
+                "child_processes": [],
+                "network_sockets": 0,
+                "workdir_removed": True,
+                "host_execution": False,
+                "approved_hash": True,
+                "reliability": ["The Windows host did not execute the sample."],
+                "sha256": "a" * 64,
+                "filename": "demo-fixture.py",
+            },
+        }
+    )
+
+
 def test_approved_fixture_hashes_include_labelled_and_demo():
     hashes = approved_sample_hashes()
     assert hashes
@@ -90,31 +133,11 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
             return 0, "Value: Linux", ""
         if command == "guestcontrol" and "run" in args:
             return 0, "", ""
-        if command == "guestcontrol":
+        if command == "guestcontrol" and "copyto" in args:
+            return 0, "", ""
+        if command == "guestcontrol" and "copyfrom" in args:
             dest = Path(args[-1])
-            dest.write_text(
-                json.dumps(
-                    {
-                        "evidence_sha256": "a" * 64,
-                        "findings": [],
-                        "errors": [],
-                        "scanners": [
-                            {
-                                "name": "clamscan",
-                                "version": "1.5.4",
-                                "available": True,
-                                "executed": True,
-                                "status": "completed",
-                                "detection": False,
-                                "finding_count": 0,
-                                "duration_ms": 1,
-                                "error": None,
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
+            dest.write_text(_export_payload(), encoding="utf-8")
             return 0, "", ""
         return 0, "", ""
 
@@ -178,31 +201,11 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
             return 0, "Value: Linux", ""
         if command == "guestcontrol" and "run" in args:
             return 0, "", ""
-        if command == "guestcontrol":
+        if command == "guestcontrol" and "copyto" in args:
+            return 0, "", ""
+        if command == "guestcontrol" and "copyfrom" in args:
             dest = Path(args[-1])
-            dest.write_text(
-                json.dumps(
-                    {
-                        "evidence_sha256": "a" * 64,
-                        "findings": [],
-                        "errors": [],
-                        "scanners": [
-                            {
-                                "name": "clamscan",
-                                "version": "1.5.4",
-                                "available": True,
-                                "executed": True,
-                                "status": "completed",
-                                "detection": False,
-                                "finding_count": 0,
-                                "duration_ms": 1,
-                                "error": None,
-                            }
-                        ],
-                    }
-                ),
-                encoding="utf-8",
-            )
+            dest.write_text(_export_payload(), encoding="utf-8")
             return 0, "", ""
         return 0, "", ""
 

@@ -28,6 +28,7 @@ COMPLETE_SCANNERS = [
     {"name": "sentinel-network", "version": "1", "available": True, "executed": True, "status": "completed", "detection": False, "finding_count": 0, "duration_ms": 1, "error": None},
     {"name": "yara", "version": "1", "available": True, "executed": True, "status": "completed", "detection": True, "finding_count": 1, "duration_ms": 1, "error": None},
     {"name": "clamscan", "version": "1", "available": True, "executed": True, "status": "completed", "detection": False, "finding_count": 0, "duration_ms": 1, "error": None},
+    {"name": "sentinel-dynamic", "version": "1", "available": True, "executed": True, "status": "completed", "detection": False, "finding_count": 0, "duration_ms": 1, "error": None},
 ]
 
 

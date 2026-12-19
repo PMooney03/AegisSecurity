@@ -593,6 +593,8 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, wo
             ]
             scanner_rows = [item.model_dump() for item in document.scanners]
             coverage, coverage_detail = _coverage_from_export(scanner_rows)
+            if document.behaviour is not None:
+                coverage_detail["behaviour"] = document.behaviour.model_dump()
             _persist_analysis(session, investigation, evidence, drafts, [], coverage, coverage_detail, keys, settings, sandbox_text=detail)
         if not ok:
             if investigation.state not in {"failed", "blocked_by_security_control", "completed"}:
@@ -672,7 +674,7 @@ def _persist_analysis(session, investigation, evidence, drafts, executions, stat
     for draft in drafts:
         draft.reference_id = allocate(session, "finding", "FND")
     enabled = set(settings_document(session).get("disabled_correlation_rules") or [])
-    rule_filter = None if not enabled else {rule for rule in ("CRED-NET-001", "EXEC-REF-001", "SECRET-MULTI-001", "SIGNATURE-PLUS-001") if rule not in enabled}
+    rule_filter = None if not enabled else {rule for rule in ("CRED-NET-001", "EXEC-REF-001", "SECRET-MULTI-001", "SIGNATURE-PLUS-001", "BEHAV-STATIC-001", "BEHAV-OBS-001") if rule not in enabled}
     correlations = correlate(drafts, rule_filter)
     techniques = map_findings(drafts)
     intel_matches = 0
@@ -827,7 +829,9 @@ def _write_reports(session, investigation, evidence, drafts, correlations, techn
         remediation=sorted({item.remediation for item in visible if item.remediation}) or ["Review the file manually."],
         integrity="verified" if investigation.evidence_verified else "failed",
         limitations=[
-            "Static analysis does not execute the file and cannot prove that it is safe.",
+            "Static analysis reads the file. Dynamic checks, when recorded, run only inside the offline analysis VM.",
+            "The Windows host does not execute submitted samples.",
+            "Virtual disks still store sample bytes on this PC while a job runs.",
             "A missing finding is not a clean bill of health.",
             f"Coverage status: {investigation.coverage_status}.",
         ],
@@ -887,7 +891,13 @@ def _report_json(investigation, evidence, findings, correlations, techniques, ri
             ],
             "correlations": [hit.explanation for hit in correlations],
             "attack": techniques,
-            "limitations": "Absence of findings is not proof that a file is safe.",
+            "behaviour": (investigation.coverage_detail or {}).get("behaviour"),
+            "limitations": [
+                "Absence of findings is not proof that a file is safe.",
+                "Dynamic checks run only inside the offline analysis VM.",
+                "The Windows host does not execute submitted samples.",
+                "Virtual disks still store sample bytes on this PC while a job runs.",
+            ],
         },
         indent=2,
     )
@@ -899,7 +909,9 @@ def _coverage_from_export(scanners: list[dict]) -> tuple[str, dict]:
     unavailable = [item["name"] for item in scanners if item.get("status") == "unavailable" or item.get("available") is False]
     failed = [item["name"] for item in scanners if item.get("status") in {"failed", "timed_out"}]
     builtin_failed = [name for name in failed if str(name).startswith("sentinel-")]
-    if builtin_failed:
+    dynamic = next((item for item in scanners if item.get("name") == "sentinel-dynamic"), None)
+    dynamic_incomplete = dynamic is None or dynamic.get("status") != "completed" or dynamic.get("executed") is False
+    if builtin_failed or dynamic_incomplete:
         status = "incomplete"
     elif unavailable or failed:
         status = "reduced"
@@ -1192,6 +1204,7 @@ def dashboard(session: Session, include_synthetic: bool, worker) -> dict:
             "infrastructure_label": infrastructure_label(latest.infrastructure_status),
             "risk_score": latest.risk_score,
             "state": latest.state,
+            "behaviour": (latest.coverage_detail or {}).get("behaviour"),
         }
     return {
         "files_analysed": files,
@@ -1206,6 +1219,7 @@ def dashboard(session: Session, include_synthetic: bool, worker) -> dict:
         "sandbox": sandbox,
         "latest_result": latest_result,
         "database_backend": __import__("app.core.database", fromlist=["database_backend"]).database_backend,
+        "physical_disk_note": "Virtual disks still store sample bytes on this PC while a job runs. Defender stays enabled.",
     }
 
 
@@ -1279,10 +1293,13 @@ def investigation_detail(session: Session, public_id: str) -> dict | None:
             for item in correlations
         ],
         "attack": (investigation.coverage_detail or {}).get("attack", []),
+        "behaviour": (investigation.coverage_detail or {}).get("behaviour"),
         "reports": [{"public_id": item.public_id, "format": item.fmt, "sha256": item.sha256} for item in reports],
         "sandbox_runs": [{"phase": item.phase, "passed": item.passed, "detail": item.detail, "controls": item.controls} for item in sandbox_runs],
         "limitations": [
-            "Static analysis does not execute a file.",
+            "Static analysis reads the file. Dynamic checks run only inside the offline analysis VM.",
+            "The Windows host does not execute submitted samples.",
+            "Virtual disks still store sample bytes on this PC while a job runs.",
             "A completed investigation is not a statement that the file is safe.",
         ],
     }

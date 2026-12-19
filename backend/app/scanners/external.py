@@ -21,8 +21,21 @@ def _project_root() -> Path:
 ROOT = _project_root()
 
 
+GUEST_GITLEAKS = Path("/opt/sentinel/bin/gitleaks")
+GUEST_GITLEAKS_CONFIG = Path("/opt/sentinel/bin/gitleaks.toml")
+
+
+def gitleaks_binary() -> str | None:
+    found = shutil.which("gitleaks")
+    if found:
+        return found
+    if GUEST_GITLEAKS.is_file():
+        return str(GUEST_GITLEAKS)
+    return None
+
+
 def tool_health(command: str, version_args: list[str] | None = None) -> ScannerHealth:
-    path = shutil.which(command)
+    path = gitleaks_binary() if command == "gitleaks" else shutil.which(command)
     if not path:
         return ScannerHealth(command, "not-installed", False, "Binary is not on PATH")
     try:
@@ -178,21 +191,41 @@ def scan_bandit(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str 
     return "completed", findings, None
 
 
+def gitleaks_scan_args(binary: str, path: Path, report: Path) -> list[str]:
+    args = [
+        binary,
+        "dir",
+        "--no-banner",
+        "--redact=100",
+        "--report-format",
+        "json",
+        "--report-path",
+        str(report),
+        "--exit-code",
+        "0",
+    ]
+    if GUEST_GITLEAKS_CONFIG.is_file():
+        args.extend(["--config", str(GUEST_GITLEAKS_CONFIG)])
+    args.append(str(path))
+    return args
+
+
 def scan_gitleaks(path: Path, timeout: int) -> tuple[str, list[FindingDraft], str | None]:
     health = tool_health("gitleaks", ["version"])
     if not health.available:
         return "unavailable", [], health.detail
-    binary = shutil.which("gitleaks")
+    binary = gitleaks_binary()
+    if not binary:
+        return "unavailable", [], "Binary is not on PATH"
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "report.json"
-        completed = run_command(
-            [binary or "gitleaks", "detect", "--no-git", "-s", str(path), "-r", str(report), "--exit-code", "0"],
-            timeout,
-        )
+        completed = run_command(gitleaks_scan_args(binary, path, report), timeout)
         if completed is None:
             return "timed_out", [], "Gitleaks timed out"
+        if completed.returncode != 0:
+            return "failed", [], redact_text(completed.stderr or completed.stdout or "Gitleaks failed")[:400]
         if not report.exists():
-            return "completed", [], None
+            return "failed", [], "Gitleaks did not write a report"
         try:
             payload = json.loads(report.read_text(encoding="utf-8") or "[]")
         except json.JSONDecodeError:

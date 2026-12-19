@@ -11,7 +11,7 @@ Both of them are on **Analysis Lab**. They look similar. They do different jobs.
 | Button | What you use it for |
 | --- | --- |
 | **Run labelled fixture** | Practice. It scans a sample that is already built in, on this PC. No virtual machine. Use it to learn the screens. |
-| **Submit** | The VM scan. On this development PC only `demo-fixture.py` is accepted. SENTINEL sends that inert file into an offline virtual machine, reads it there, brings the results back, and shuts the machine down. Unknown files are rejected. |
+| **Submit** | The VM scan. On this development PC only `demo-fixture.py` is accepted. SENTINEL sends that file into an offline virtual machine, reads it there, runs approved-fixture dynamic checks inside that VM, brings the results back, and restores the clean snapshot. Unknown files are rejected. The Windows host does not execute the file. |
 | **Fetch localhost fixture** | The URL scan on this development PC. Only `http://127.0.0.1:8765/demo-fixture.py` is accepted. The browser and API do not download it. The worker fetches that localhost fixture after local reputation checks, then the offline analysis VM reads it. Public internet URLs are rejected. |
 
 Press **Submit** once. A line appears under that button with a code like `INV-0012`. Click the code. That page is the result.
@@ -173,7 +173,7 @@ The status line should say Ollama is reachable. On this machine the model is `ll
 
 Four tools ship with the API: secrets, suspicious strings, file inspection, and network indicators. The network tool records addresses it sees in the file. It does not connect to them.
 
-YARA, ClamAV, Bandit, Gitleaks, Semgrep, and Trivy are optional. Missing on this PC means the host skips them. YARA and ClamAV can still be installed inside the VM, which is what the live `demo-fixture.py` scan used for the canary rule.
+YARA, ClamAV, Bandit, Gitleaks, Semgrep, and Trivy are optional. Missing on this PC means the host skips them. YARA and ClamAV can still be installed inside the VM, which is what the live `demo-fixture.py` scan used for the canary rule. Gitleaks 8.30.1 and its official default rules were copied into the offline analysis VM and the clean snapshot was retaken with no network adapter. Host Gitleaks stays absent so submitted content is scanned only inside that VM. Trivy was not added. Dynamic behaviour checks run only inside the offline analysis VM for approved fixtures.
 
 ## Tests
 

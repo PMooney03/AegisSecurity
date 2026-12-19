@@ -27,7 +27,9 @@ type Dashboard = {
     infrastructure_label: string;
     risk_score: number | null;
     state: string;
+    behaviour?: { executed?: boolean; host_execution?: boolean; reason?: string; reliability?: string[] } | null;
   } | null;
+  physical_disk_note?: string;
 };
 
 const severityClass: Record<string, string> = {
@@ -120,8 +122,15 @@ export function CommandCentre() {
             {" "}· {data.latest_result.state.replaceAll("_", " ")}
             {data.latest_result.risk_score !== null ? ` · supporting score ${data.latest_result.risk_score}` : ""}
           </p>
+          {data.latest_result.behaviour && (
+            <p className="mt-2 text-sm leading-6 text-slate-300">
+              {data.latest_result.behaviour.reason || "A guest behaviour record was stored."} Host execution: {String(Boolean(data.latest_result.behaviour.host_execution))}.
+            </p>
+          )}
+          {(data.latest_result.behaviour?.reliability || []).map((line) => <p key={line} className="mt-1 text-sm text-muted">{line}</p>)}
         </section>
       )}
+      <p className="text-sm text-muted">{data.physical_disk_note || "Virtual disks still store sample bytes on this PC while a job runs. Defender stays enabled."}</p>
       <section className="rounded-xl border border-[#1c4a3d] bg-[#0c1f1a] p-4">
         <h2 className="mb-3 text-sm text-teal">Sandbox security controls</h2>
         <div className="space-y-2">

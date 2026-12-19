@@ -244,7 +244,23 @@ def test_mismatched_export_is_not_ready(tmp_path: Path):
     from app.sandbox.manager import _export_ready
 
     path = tmp_path / "findings.json"
-    path.write_text(json.dumps({"evidence_sha256": "b" * 64, "findings": [], "errors": [], "scanners": [SCANNER]}), encoding="utf-8")
+    path.write_text(
+        json.dumps(
+            {
+                "evidence_sha256": "b" * 64,
+                "findings": [],
+                "errors": [],
+                "scanners": [SCANNER],
+                "behaviour": {
+                    "executed": True,
+                    "skipped": False,
+                    "reason": "Approved fixture executed in the analysis VM.",
+                    "host_execution": False,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     assert _export_ready(path, "a" * 64) is False
     assert _export_ready(path, "b" * 64) is True
 

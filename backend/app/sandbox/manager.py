@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.core.config import ROOT
 from app.core.redact import redact_text
 
 
@@ -46,12 +47,35 @@ class ExportScanner(BaseModel):
     error: str | None = Field(default=None, max_length=400)
 
 
+class ExportBehaviour(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    executed: bool
+    skipped: bool
+    reason: str = Field(max_length=400)
+    interpreter: str = Field(default="", max_length=180)
+    exit_code: int | None = None
+    timed_out: bool = False
+    duration_ms: int = Field(default=0, ge=0, le=3_600_000)
+    stdout: str = Field(default="", max_length=2000)
+    stderr: str = Field(default="", max_length=2000)
+    files_created: list[str] = Field(default_factory=list, max_length=20)
+    child_processes: list[str] = Field(default_factory=list, max_length=20)
+    network_sockets: int = Field(default=0, ge=0, le=10_000)
+    workdir_removed: bool = True
+    host_execution: bool = False
+    approved_hash: bool = False
+    reliability: list[str] = Field(default_factory=list, max_length=12)
+    sha256: str = Field(default="", max_length=64)
+    filename: str = Field(default="", max_length=180)
+
+
 class ExportDocument(BaseModel):
     model_config = ConfigDict(extra="forbid")
     evidence_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     findings: list[ExportFinding] = Field(default_factory=list, max_length=500)
     errors: list[str] = Field(default_factory=list, max_length=50)
     scanners: list[ExportScanner] = Field(default_factory=list, max_length=32)
+    behaviour: ExportBehaviour | None = None
 
 
 @dataclass
@@ -345,6 +369,11 @@ class SandboxManager:
         if not ready:
             self.restore()
             return False, ready_detail, None
+        copied, copy_detail = self._install_guest_agent(password)
+        if not copied:
+            self.restore()
+            return False, copy_detail, None
+        self._install_guest_gitleaks(password)
         self.runner(
             [
                 "VBoxManage",
@@ -405,6 +434,10 @@ class SandboxManager:
             return False, "Sandbox export hash does not match the original evidence", None
         if not document.scanners:
             return False, "Sandbox export did not include per-scanner status", None
+        if document.behaviour is None:
+            return False, "Sandbox export did not include a guest behaviour record", None
+        if document.behaviour.host_execution:
+            return False, "Sandbox export claimed host execution, which is not allowed", None
         if not restored:
             return False, restore_detail, payload
         return True, detail, payload
@@ -504,6 +537,107 @@ class SandboxManager:
             return False, redact_text(verify_error or verify_output)[:400] or "Analysis VM did not power off"
         return True, "Analysis VM powered off"
 
+    def _install_guest_agent(self, password: Path) -> tuple[bool, str]:
+        agent_dir = ROOT / "sandbox" / "analysis_agent"
+        copies = [
+            (agent_dir / "agent.py", "/opt/sentinel/analysis_agent/agent.py"),
+            (agent_dir / "dynamic.py", "/opt/sentinel/analysis_agent/dynamic.py"),
+            (ROOT / "backend" / "app" / "core" / "redact.py", "/opt/sentinel/app/core/redact.py"),
+        ]
+        scanner_dir = ROOT / "backend" / "app" / "scanners"
+        for scanner in sorted(scanner_dir.glob("*.py")):
+            copies.append((scanner, f"/opt/sentinel/app/scanners/{scanner.name}"))
+        for source, destination in copies:
+            if not source.is_file():
+                return False, f"Guest analysis file is missing: {source.name}"
+            code, output, error = self.runner(
+                [
+                    "VBoxManage",
+                    "guestcontrol",
+                    self.vm_name,
+                    "copyto",
+                    "--username",
+                    "sentinel",
+                    "--passwordfile",
+                    str(password),
+                    str(source),
+                    destination,
+                ]
+            )
+            if code != 0:
+                return False, redact_text(error or output)[:400] or f"Could not copy {source.name} into the analysis VM"
+        return True, "Guest analysis agent copied"
+
+    def _install_guest_gitleaks(self, password: Path) -> None:
+        binary = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks"
+        config = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks.toml"
+        if not binary.is_file():
+            return
+        self.runner(
+            [
+                "VBoxManage",
+                "guestcontrol",
+                self.vm_name,
+                "mkdir",
+                "--parents",
+                "--username",
+                "sentinel",
+                "--passwordfile",
+                str(password),
+                "/opt/sentinel/bin",
+            ]
+        )
+        copied, _output, _error = self.runner(
+            [
+                "VBoxManage",
+                "guestcontrol",
+                self.vm_name,
+                "copyto",
+                "--username",
+                "sentinel",
+                "--passwordfile",
+                str(password),
+                str(binary),
+                "/opt/sentinel/bin/gitleaks",
+            ]
+        )
+        if copied != 0:
+            return
+        if config.is_file():
+            self.runner(
+                [
+                    "VBoxManage",
+                    "guestcontrol",
+                    self.vm_name,
+                    "copyto",
+                    "--username",
+                    "sentinel",
+                    "--passwordfile",
+                    str(password),
+                    str(config),
+                    "/opt/sentinel/bin/gitleaks.toml",
+                ]
+            )
+        self.runner(
+            [
+                "VBoxManage",
+                "guestcontrol",
+                self.vm_name,
+                "run",
+                "--username",
+                "sentinel",
+                "--passwordfile",
+                str(password),
+                "--exe",
+                "/bin/chmod",
+                "--timeout",
+                "30000",
+                "--",
+                "+x",
+                "/opt/sentinel/bin/gitleaks",
+            ]
+        )
+
     def detach_evidence_medium(self) -> None:
         controller = self._sata_controller()
         if controller is None:
@@ -520,6 +654,8 @@ def _export_ready(path: Path, expected_sha256: str | None = None) -> bool:
     except (OSError, ValueError):
         return False
     if not document.scanners:
+        return False
+    if document.behaviour is None or document.behaviour.host_execution:
         return False
     if expected_sha256 and document.evidence_sha256 != expected_sha256:
         return False
@@ -548,6 +684,10 @@ def validate_export(payload: bytes) -> ExportDocument:
             scanner.error = redact_text(scanner.error)[:400]
     for index, error in enumerate(document.errors):
         document.errors[index] = redact_text(error)[:400]
+    if document.behaviour is not None:
+        document.behaviour.stdout = redact_text(document.behaviour.stdout)[:2000]
+        document.behaviour.stderr = redact_text(document.behaviour.stderr)[:2000]
+        document.behaviour.reason = redact_text(document.behaviour.reason)[:400]
     return document
 
 

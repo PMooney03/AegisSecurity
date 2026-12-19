@@ -24,6 +24,8 @@ def correlate(findings: list[FindingDraft], enabled: set[str] | None = None) -> 
         ("EXEC-REF-001", "Multiple suspicious behaviour references", "medium", _multi_static),
         ("SECRET-MULTI-001", "More than one secret rule matched", "high", _multi_secret),
         ("SIGNATURE-PLUS-001", "A signature match accompanies another indicator", "high", _signature_plus),
+        ("BEHAV-STATIC-001", "Static execution strings were not observed as runtime behaviour", "medium", _static_not_observed),
+        ("BEHAV-OBS-001", "Guest dynamic checks observed a side effect", "medium", _behaviour_observed),
     )
     for rule_id, title, severity, function in rules:
         if enabled is not None and rule_id not in enabled:
@@ -40,7 +42,7 @@ def correlate(findings: list[FindingDraft], enabled: set[str] | None = None) -> 
                 finding_ids=ids,
                 explanation=(
                     f"{title}. Contributing findings: {', '.join(ids)}. "
-                    "This is a deterministic correlation of static indicators, not confirmation of adversary activity or malware."
+                    "This is a deterministic correlation of recorded findings, not confirmation of adversary activity or malware."
                 ),
             )
         )
@@ -93,4 +95,19 @@ def _signature_plus(findings: list[FindingDraft]) -> list[str] | None:
     others = [item for item in findings if item.category in {"secret", "suspicious_indicator", "network_indicator"} and RANK[item.severity] >= RANK["medium"]]
     if signatures and others:
         return _ids(signatures + others)
+    return None
+
+
+def _static_not_observed(findings: list[FindingDraft]) -> list[str] | None:
+    static = [item for item in findings if item.category == "suspicious_indicator"]
+    quiet = [item for item in findings if item.rule_id == "DYN-QUIET"]
+    if static and quiet:
+        return _ids(static + quiet)
+    return None
+
+
+def _behaviour_observed(findings: list[FindingDraft]) -> list[str] | None:
+    observed = [item for item in findings if item.rule_id in {"DYN-OBSERVED", "DYN-TIMEOUT"}]
+    if observed:
+        return _ids(observed)
     return None

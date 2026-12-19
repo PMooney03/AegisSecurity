@@ -35,6 +35,8 @@ The dashboard and API talk to a worker contract. The local VirtualBox worker is 
 
 On this development PC, URL intake accepts only the localhost fixture. Local reputation runs before the worker fetch. Public internet URLs are rejected. The acquisition VM was not built here, because fetching the localhost fixture from a guest would require host reach. The analysis VM stays without a network adapter.
 
+Sandbox jobs keep static scanning in the guest, then run approved-fixture dynamic checks inside the same offline VM. Behaviour records, reliability notes, and correlations are stored with the investigation. The Windows host does not execute the sample. Snapshot restore remains mandatory. Gitleaks runs inside the offline analysis VM. Trivy stays uninstalled on this PC.
+
 ## Original engines
 
 File integrity hashes files in 1 MiB chunks, signs the baseline manifest with HMAC-SHA256, and refuses to follow a link that resolves outside the monitored directory. An unreadable file is recorded as unreadable, not deleted. Baselines are not rewritten when a change is detected. A new baseline requires an explicit create or approval.
