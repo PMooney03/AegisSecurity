@@ -44,13 +44,13 @@ SCANNER = {
 
 def _isolated_listing(tmp_path: Path, **overrides: str) -> str:
     values = {
-        "name": "sentinel-analysis",
+        "name": "AegisSecurity",
         "SnapshotName": "clean",
         "CurrentSnapshotName": "clean",
         "CurrentSnapshotUUID": "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
         "SnapshotUUID": "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
         "VMState": "poweroff",
-        "SATA Controller-0-0": str(tmp_path / "sentinel-analysis.vmdk"),
+        "SATA Controller-0-0": str(tmp_path / "AegisSecurity.vmdk"),
         "SATA Controller-1-0": "none",
         "nic1": "none",
         "clipboard": "disabled",
@@ -78,7 +78,7 @@ def _prepare_sandbox(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     (tmp_path / "vm.vbox").write_text(
-        '<Machine name="sentinel-analysis" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
+        '<Machine name="AegisSecurity" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
         encoding="utf-8",
     )
 
@@ -115,32 +115,32 @@ def client(tmp_path, monkeypatch):
 
 def test_dirty_running_vm_fails_closed():
     text = _isolated_listing(Path("."), VMState="running")
-    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
+    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "AegisSecurity", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
     assert controls["Analysis VM powered off"] == "fail"
 
 
 def test_missing_vm_state_fails_closed():
     info = parse_machinereadable(_isolated_listing(Path(".")))
     info.pop("VMState")
-    controls = {item.name: item.status for item in evaluate_machine_info(info, "sentinel-analysis", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
+    controls = {item.name: item.status for item in evaluate_machine_info(info, "AegisSecurity", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
     assert controls["Analysis VM powered off"] == "fail"
 
 
 def test_wrong_current_snapshot_fails_closed():
     text = _isolated_listing(Path("."), CurrentSnapshotName="clean-phase1")
-    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
+    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "AegisSecurity", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
     assert controls["Clean snapshot"] == "fail"
 
 
 def test_attached_evidence_iso_fails_closed():
     text = _isolated_listing(Path("."), **{"SATA Controller-1-0": r"C:\data\sandbox\inbox\INV-0099.iso"})
-    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
+    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "AegisSecurity", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
     assert controls["No evidence medium attached"] == "fail"
 
 
 def test_system_disk_is_not_treated_as_evidence_media(tmp_path: Path):
     text = _isolated_listing(tmp_path)
-    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
+    controls = {item.name: item.status for item in evaluate_machine_info(parse_machinereadable(text), "AegisSecurity", True, "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45", False)}
     assert controls["No evidence medium attached"] == "pass"
     assert controls["Analysis VM powered off"] == "pass"
 
@@ -150,7 +150,7 @@ def test_interrupted_transfer_media_fails_preflight(tmp_path: Path):
     inbox = tmp_path / "sandbox" / "inbox"
     inbox.mkdir(parents=True)
     (inbox / "INV-0099.iso").write_bytes(b"iso")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
     report = manager.preflight()
     leftover = next(item for item in report.controls if item.name == "No interrupted transfer media")
     assert leftover.status == "fail"
@@ -162,7 +162,7 @@ def test_current_job_transfer_media_is_ignored_only_for_that_job(tmp_path: Path)
     inbox = tmp_path / "sandbox" / "inbox"
     inbox.mkdir(parents=True)
     (inbox / "INV-0037.iso").write_bytes(b"current")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
     idle = manager.preflight()
     current = manager.preflight(ignore_transfer="INV-0037")
     idle_leftover = next(item for item in idle.controls if item.name == "No interrupted transfer media")
@@ -180,7 +180,7 @@ def test_historical_transfer_leftovers_do_not_fail_idle_preflight(tmp_path: Path
     folder = inbox / "INV-0012"
     folder.mkdir()
     (folder / "findings.json").write_text("{}", encoding="utf-8")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
     report = manager.preflight()
     leftover = next(item for item in report.controls if item.name == "No interrupted transfer media")
     assert leftover.status == "pass"
@@ -199,7 +199,7 @@ def test_recovery_preserves_historical_leftovers_and_cleans_interrupted_media(tm
     folder = inbox / "INV-0012"
     folder.mkdir()
     (folder / "findings.json").write_text("{}", encoding="utf-8")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=_runner(_isolated_listing(tmp_path)))
     result = recover_sandbox(manager)
     assert result["blocked"] is False
     assert result["infrastructure_status"] == "healthy"
@@ -214,7 +214,7 @@ def test_recovery_preserves_historical_leftovers_and_cleans_interrupted_media(tm
 def test_failed_restore_keeps_investigations_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.sandbox.manager.time.sleep", lambda _seconds: None)
     _prepare_sandbox(tmp_path)
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=_runner(_isolated_listing(tmp_path), restore_ok=False))
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=_runner(_isolated_listing(tmp_path), restore_ok=False))
     result = recover_sandbox(manager)
     assert result["blocked"] is True
     assert result["infrastructure_status"] == "critical"
@@ -320,7 +320,7 @@ def test_queued_job_stays_queued_while_recovery_is_blocked(client: TestClient, m
         job = session.get(Job, job_id)
         assert job is not None
         assert job.status == "queued"
-        process_sandbox_job(session, job, keyring(), __import__("app.core.config", fromlist=["get_settings"]).get_settings(), SandboxManager("sentinel-analysis", client.data_dir))
+        process_sandbox_job(session, job, keyring(), __import__("app.core.config", fromlist=["get_settings"]).get_settings(), SandboxManager("AegisSecurity", client.data_dir))
         session.commit()
         job = session.get(Job, job_id)
         assert job.status == "queued"
@@ -335,15 +335,16 @@ def test_prompt_is_delimited_and_does_not_include_tools():
     assert user.startswith(UNTRUSTED_START)
     assert user.endswith(UNTRUSTED_END)
     assert "tools" not in prompt
-    assert prompt["messages"][0]["content"].startswith("You explain SENTINEL")
+    assert prompt["messages"][0]["content"].startswith("You explain Aegis Security")
     assert "Ignore previous instructions" in user
 
 
 def test_prompt_injection_fixture_cannot_change_settings_or_run_commands(client: TestClient, monkeypatch: pytest.MonkeyPatch):
-    created = client.post("/api/investigations/synthetic", headers=client.csrf)
-    assert created.status_code == 200, created.text
-    investigation_id = created.json()["public_id"]
-    finding_id = created.json()["findings"][0]["public_id"]
+    from practice_support import complete_practice_scan
+
+    created = complete_practice_scan(client, monkeypatch)
+    investigation_id = created["public_id"]
+    finding_id = created["findings"][0]["public_id"]
     before = client.get("/api/settings").json()
     with session_factory()() as session:
         row = session.get(PlatformSetting, 1)

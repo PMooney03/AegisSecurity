@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$vm = "sentinel-analysis"
+$vm = "AegisSecurity"
 if (-not (Get-Command VBoxManage -ErrorAction SilentlyContinue)) { throw "VBoxManage is not on PATH." }
 
 function Invoke-VBox {

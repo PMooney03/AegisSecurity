@@ -14,6 +14,7 @@ from app.acquisition.fixture_server import start_fixture_server, stop_fixture_se
 from app.api.routes import router
 from app.core.config import get_settings
 from app.core.database import database_backend, ensure_schema, get_engine, reset_engine
+from app.core.readiness import assert_safe_startup
 from app.core.logging import configure_logging
 from app.core.redact import redact_text
 from app.jobs.worker import worker_loop
@@ -22,7 +23,7 @@ from app.sandbox.recovery import write_recovery_state
 from app.services.platform import ensure_admin, keyring, record_audit
 from app.worker.registry import get_worker
 
-UP = Gauge("sentinel_up", "SENTINEL API process is running")
+UP = Gauge("sentinel_up", "Aegis Security API process is running")
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -39,6 +40,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 def create_app() -> FastAPI:
     configure_logging()
     settings = get_settings()
+    assert_safe_startup(settings)
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     reset_engine()
     engine = get_engine()
@@ -105,7 +107,7 @@ def create_app() -> FastAPI:
         stop_fixture_server()
         UP.set(0)
 
-    app = FastAPI(title="SENTINEL", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Aegis Security", version="0.1.0", lifespan=lifespan)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(
         CORSMiddleware,

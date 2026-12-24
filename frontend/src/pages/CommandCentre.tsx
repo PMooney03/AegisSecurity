@@ -4,7 +4,7 @@ import { CheckCircle2, MinusCircle, XCircle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api } from "../services/api";
-import { compactCount, controlLabel, filesAnalysed } from "../utilities/format";
+import { compactCount, controlLabel, filesAnalysed, scannerLabel } from "../utilities/format";
 
 type Control = { name: string; status: string; detail: string };
 type Dashboard = {
@@ -20,6 +20,8 @@ type Dashboard = {
   recent_events: { title: string; reference: string; severity: string; kind: string }[];
   sandbox: { passed: boolean; available: boolean; controls: Control[]; recovery?: { blocked?: boolean } };
   scanners: { name: string; available: boolean; detail: string }[];
+  host_scanners?: { name: string; available: boolean; detail: string }[];
+  guest_scanners?: { name: string; available: boolean; detail: string }[];
   latest_result?: {
     public_id: string;
     malware_verdict_label: string;
@@ -30,6 +32,17 @@ type Dashboard = {
     behaviour?: { executed?: boolean; host_execution?: boolean; reason?: string; reliability?: string[] } | null;
   } | null;
   physical_disk_note?: string;
+  readiness?: {
+    status: string;
+    ready_for_analysis: boolean;
+    recovery_blocked: boolean;
+    reasons?: string[];
+    limitations?: string[];
+    scanners?: {
+      host?: { name: string; available: boolean; detail: string }[];
+      guest?: { name: string; available: boolean; detail: string }[];
+    };
+  };
 };
 
 const severityClass: Record<string, string> = {
@@ -69,6 +82,20 @@ export function CommandCentre() {
           <p className="mt-2 text-xs text-amber">Database backend: {data.database_backend}. PostgreSQL is the supported service; this fallback is labelled and not a production deployment.</p>
         )}
       </div>
+      {data.readiness && (
+        <section className={`rounded-xl border p-4 ${data.readiness.status === "ok" ? "border-[#1c4a3d] bg-[#0c1f1a]" : "border-line bg-panel"}`}>
+          <h2 className="mb-2 text-sm">Operator status</h2>
+          <p className="text-sm text-amber">Work still in progress. Aegis Security is limited on this development PC and is not finished or production-ready.</p>
+          <p className="mt-2 text-sm text-slate-200">
+            Health {data.readiness.status}. Sandbox analysis {data.readiness.ready_for_analysis ? "may proceed if preflight also passes" : "stays blocked"}.
+            {data.readiness.recovery_blocked ? " Crash recovery has not verified cleanup and isolation." : ""}
+          </p>
+          {(data.readiness.reasons || []).map((line) => <p key={line} className="mt-1 text-sm text-amber">{line}</p>)}
+          <p className="mt-2 text-xs text-faint">Host scanners unavailable: {(data.readiness.scanners?.host || []).filter((item) => !item.available).map((item) => scannerLabel(item.name)).join(", ") || "none"}.</p>
+          <p className="mt-1 text-xs text-faint">Analysis VM scanners not recorded: {(data.readiness.scanners?.guest || []).filter((item) => !item.available).map((item) => scannerLabel(item.name)).join(", ") || "none"}.</p>
+          {(data.readiness.limitations || []).slice(0, 4).map((line) => <p key={line} className="mt-1 text-xs text-muted">{line}</p>)}
+        </section>
+      )}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map(([label, value, color]) => (
           <section key={label} className="rounded-xl border border-line bg-panel px-5 py-4">
@@ -146,7 +173,9 @@ export function CommandCentre() {
         </div>
         <p className="mt-3 text-xs text-faint">{data.sandbox.passed ? "All mandatory controls passed this check." : "Untrusted analysis stays blocked until every mandatory control passes."} {data.sandbox.recovery?.blocked ? " Crash recovery has not verified isolation." : ""} {data.investigations} real investigation(s), {data.open_incidents} open incident(s).</p>
       </section>
-      <p className="text-xs text-faint">Scanner modules online: {data.scanners.filter((item) => item.available).map((item) => item.name).join(", ") || "none"}.</p>
+      <p className="text-xs text-faint">Built-in scanner modules present: {data.scanners.filter((item) => item.available).map((item) => scannerLabel(item.name)).join(", ") || "none"}. Presence is not detection verification.</p>
+      <p className="text-xs text-faint">Host scanners with a successful version check: {(data.host_scanners || []).filter((item: any) => item.available).map((item: any) => scannerLabel(item.name)).join(", ") || "none"}. A version check is not detection verification.</p>
+      <p className="text-xs text-faint">Analysis VM scanners last recorded: {(data.guest_scanners || []).filter((item: any) => item.available).map((item: any) => scannerLabel(item.name)).join(", ") || "none recorded"}. This is not a live boot check and is not detection verification.</p>
     </div>
   );
 }

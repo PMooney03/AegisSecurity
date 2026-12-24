@@ -5,7 +5,16 @@ from pathlib import Path
 
 from app.core.redact import redact_text
 from app.scanners.base import FindingDraft, ScannerExecution, ScannerHealth
-from app.scanners.external import scan_bandit, scan_clamav, scan_gitleaks, scan_yara, tool_health
+from app.scanners.external import (
+    clamscan_version_args,
+    scan_bandit,
+    scan_clamav,
+    scan_gitleaks,
+    scan_semgrep,
+    scan_trivy,
+    scan_yara,
+    tool_health,
+)
 from app.scanners.inspection import VERSION as INSPECT_VERSION
 from app.scanners.inspection import scan_path as inspect_path
 from app.scanners.network import VERSION as NETWORK_VERSION
@@ -26,9 +35,13 @@ def builtin_health() -> list[ScannerHealth]:
 
 
 def optional_health() -> list[ScannerHealth]:
+    return host_health()
+
+
+def host_health() -> list[ScannerHealth]:
     return [
         tool_health("yara"),
-        tool_health("clamscan", ["--version"]),
+        tool_health("clamscan", clamscan_version_args()),
         tool_health("bandit", ["--version"]),
         tool_health("gitleaks", ["version"]),
         tool_health("semgrep", ["--version"]),
@@ -91,6 +104,8 @@ def scan_file(path: Path, fingerprint_key: bytes, timeout: int = 60, include_ext
             (scan_clamav, "clamscan"),
             (scan_bandit, "bandit"),
             (scan_gitleaks, "gitleaks"),
+            (scan_semgrep, "semgrep"),
+            (scan_trivy, "trivy"),
         ):
             began = time.perf_counter()
             try:
@@ -110,19 +125,23 @@ def coverage_status(executions: list[ScannerExecution]) -> tuple[str, dict]:
     truncated = any(item.truncated for item in executions)
     unavailable = [item.name for item in optional if item.status == "unavailable"]
     optional_failed = [item.name for item in optional if item.status in {"failed", "timed_out"}]
+    skipped = [item.name for item in optional if item.status == "skipped"]
+    degraded = [item.name for item in executions if item.status == "completed" and item.error]
     if failed or truncated:
         status = "incomplete"
-    elif unavailable or optional_failed:
+    elif unavailable or optional_failed or skipped or degraded:
         status = "reduced"
     else:
         status = "complete"
     return status, {
+        "skipped": skipped,
+        "degraded": degraded,
         "scanners": [
             {
                 "name": item.name,
                 "version": item.version,
                 "available": item.status != "unavailable",
-                "executed": item.status in {"completed", "timed_out", "failed", "skipped"},
+                "executed": item.status in {"completed", "timed_out", "failed"},
                 "status": item.status,
                 "detection": bool(item.findings),
                 "error": item.error,

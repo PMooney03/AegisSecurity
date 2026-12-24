@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from app.core.config import reset_settings
 from app.core.database import reset_engine
 from app.main import create_app
+from practice_support import complete_practice_scan
 
 
 @pytest.fixture()
@@ -47,15 +48,15 @@ def test_viewer_cannot_submit(client: TestClient):
     assert denied.status_code == 403
 
 
-def test_synthetic_investigation_redacts_secrets(client: TestClient):
-    created = client.post("/api/investigations/synthetic", headers=client.csrf)
-    assert created.status_code == 200, created.text
-    body = created.json()
+def test_synthetic_investigation_redacts_secrets(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    body = complete_practice_scan(client, monkeypatch)
     assert body["origin"] == "synthetic"
+    assert body["sandbox_required"] is True
     assert body["state"] == "completed"
+    assert body["sandbox_restored"] is True
     assert body["findings"]
     assert body["risk_explanation"]
-    rendered = created.text
+    rendered = str(body)
     assert "AKIAFAKEFAKEFAKEFAKE" not in rendered
     report = next(item for item in body["reports"] if item["format"] == "txt")
     downloaded = client.get(f"/api/reports/{report['public_id']}/download")
@@ -68,8 +69,11 @@ def test_synthetic_investigation_redacts_secrets(client: TestClient):
     assert audit.json()["valid"] is True
     hidden = client.get("/api/dashboard")
     assert hidden.json()["files_analysed"] == 0
+    assert hidden.json()["latest_result"]["public_id"] == body["public_id"]
+    assert hidden.json()["latest_result"]["state"] == "completed"
     shown = client.get("/api/dashboard?include_synthetic=true")
     assert shown.json()["files_analysed"] == 1
+    assert shown.json()["latest_result"]["public_id"] == body["public_id"]
 
 
 def test_unknown_upload_is_rejected_in_synthetic_only_mode(client: TestClient):
@@ -140,9 +144,30 @@ def test_file_integrity_detects_add_modify_delete(client: TestClient, tmp_path):
     assert incident.json()["status"] == "open"
 
 
-def test_unauthenticated_report_access_is_rejected(client: TestClient):
-    created = client.post("/api/investigations/synthetic", headers=client.csrf)
-    report = next(item for item in created.json()["reports"] if item["format"] == "txt")
+def test_dashboard_latest_result_skips_a_later_incomplete_investigation(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from app.core.database import session_factory
+    from app.models.entities import Investigation
+
+    completed = complete_practice_scan(client, monkeypatch)
+    completed_id = completed["public_id"]
+    with session_factory()() as session:
+        session.add(
+            Investigation(
+                public_id="INV-FAIL-LATEST",
+                state="failed",
+                origin="synthetic",
+                title="later failed practice",
+            )
+        )
+        session.commit()
+    hidden = client.get("/api/dashboard")
+    assert hidden.json()["latest_result"]["public_id"] == completed_id
+    assert hidden.json()["latest_result"]["state"] == "completed"
+
+
+def test_unauthenticated_report_access_is_rejected(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    created = complete_practice_scan(client, monkeypatch)
+    report = next(item for item in created["reports"] if item["format"] == "txt")
     outsider = TestClient(client.app)
     denied = outsider.get(f"/api/reports/{report['public_id']}/download")
     assert denied.status_code == 401

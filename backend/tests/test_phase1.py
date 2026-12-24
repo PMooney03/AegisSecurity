@@ -65,6 +65,11 @@ def test_approved_fixture_hashes_include_labelled_and_demo():
     assert hashes
     assert is_approved_sample(labelled_fixture_bytes())
     assert is_approved_sample(demo_fixture_bytes())
+    from app.core.synthetic_mode import fixture_bytes
+
+    assert is_approved_sample(fixture_bytes("quiet-negative.py"))
+    assert is_approved_sample(fixture_bytes("gitleaks-canary.py"))
+    assert is_approved_sample(fixture_bytes("inspect-mismatch.txt"))
     assert not is_approved_sample(b"unknown external sample")
 
 
@@ -88,10 +93,10 @@ def test_recorded_snapshot_identity_requires_uuid(tmp_path: Path):
 
 
 def test_current_state_modified_reads_vbox_machine_tag(tmp_path: Path):
-    cfg = tmp_path / "sentinel-analysis.vbox"
-    cfg.write_text('<Machine name="sentinel-analysis" currentSnapshot="{abc}" currentStateModified="false">\n', encoding="utf-8")
+    cfg = tmp_path / "AegisSecurity.vbox"
+    cfg.write_text('<Machine name="AegisSecurity" currentSnapshot="{abc}" currentStateModified="false">\n', encoding="utf-8")
     assert current_state_modified(str(cfg)) is False
-    cfg.write_text('<Machine name="sentinel-analysis" currentSnapshot="{abc}">\n', encoding="utf-8")
+    cfg.write_text('<Machine name="AegisSecurity" currentSnapshot="{abc}">\n', encoding="utf-8")
     assert current_state_modified(str(cfg)) is True
     assert current_state_modified(None) is None
 
@@ -107,13 +112,13 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
         if command == "showvminfo":
             listing = "\n".join(
                 [
-                    'name="sentinel-analysis"',
+                    'name="AegisSecurity"',
                     'SnapshotName="clean"',
                     'CurrentSnapshotName="clean"',
                     'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
                     'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
                     'VMState="poweroff"',
-                    '"SATA Controller-0-0"="C:\\\\vms\\\\sentinel-analysis.vmdk"',
+                    '"SATA Controller-0-0"="C:\\\\vms\\\\AegisSecurity.vmdk"',
                     '"SATA Controller-1-0"="none"',
                     'nic1="none"',
                     'clipboard="disabled"',
@@ -132,6 +137,8 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
                 return 0, "Value: 7.2.4", ""
             return 0, "Value: Linux", ""
         if command == "guestcontrol" and "run" in args:
+            if "/opt/sentinel/bin/gitleaks" in args and "version" in args:
+                return 0, "8.30.1", ""
             return 0, "", ""
         if command == "guestcontrol" and "copyto" in args:
             return 0, "", ""
@@ -149,12 +156,12 @@ def test_guest_copy_waits_for_additions_and_service(tmp_path: Path, monkeypatch:
         encoding="utf-8",
     )
     (tmp_path / "vm.vbox").write_text(
-        '<Machine name="sentinel-analysis" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
+        '<Machine name="AegisSecurity" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
         encoding="utf-8",
     )
     iso = tmp_path / "INV-TEST.iso"
     iso.write_bytes(b"iso")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=runner)
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=runner)
     ok, detail, payload = manager.analyse(iso, "a" * 64)
     assert ok is True, detail
     assert payload is not None
@@ -174,12 +181,12 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
         if command == "showvminfo":
             listing = "\n".join(
                 [
-                    'name="sentinel-analysis"',
+                    'name="AegisSecurity"',
                     'SnapshotName="clean"',
                     'CurrentSnapshotName="clean"',
                     'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
                     'VMState="poweroff"',
-                    '"SATA Controller-0-0"="C:\\\\vms\\\\sentinel-analysis.vmdk"',
+                    '"SATA Controller-0-0"="C:\\\\vms\\\\AegisSecurity.vmdk"',
                     '"SATA Controller-1-0"="none"',
                     'nic1="none"',
                     'clipboard="disabled"',
@@ -200,6 +207,8 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
                 return 0, "Value: 7.2.4", ""
             return 0, "Value: Linux", ""
         if command == "guestcontrol" and "run" in args:
+            if "/opt/sentinel/bin/gitleaks" in args and "version" in args:
+                return 0, "8.30.1", ""
             return 0, "", ""
         if command == "guestcontrol" and "copyto" in args:
             return 0, "", ""
@@ -217,12 +226,12 @@ def test_analyse_retries_when_first_boot_never_becomes_ready(tmp_path: Path, mon
         encoding="utf-8",
     )
     (tmp_path / "vm.vbox").write_text(
-        '<Machine name="sentinel-analysis" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
+        '<Machine name="AegisSecurity" currentSnapshot="{3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45}" currentStateModified="false">\n',
         encoding="utf-8",
     )
     iso = tmp_path / "INV-TEST.iso"
     iso.write_bytes(b"iso")
-    manager = SandboxManager("sentinel-analysis", tmp_path, runner=runner)
+    manager = SandboxManager("AegisSecurity", tmp_path, runner=runner)
     manager.wait_for_guest = lambda timeout=180: (  # type: ignore[method-assign]
         (True, "ready") if starts["count"] >= 2 else (False, "Guest Additions and the guest service did not become ready")
     )

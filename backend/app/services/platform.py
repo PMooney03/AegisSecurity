@@ -34,7 +34,8 @@ from app.integrity.engine import (
     sign_manifest,
     verify_manifest,
 )
-from app.intelligence.attack import map_findings
+from app.intelligence.attack import map_findings, unmapped_notes
+from app.intelligence.local import match_local_intelligence
 from app.models.entities import (
     AuditEvent,
     Baseline,
@@ -63,7 +64,6 @@ from app.risk.engine import RiskPolicy, assess
 from app.sandbox.manager import validate_export
 from app.sandbox.recovery import investigations_blocked, read_recovery_state
 from app.scanners.base import FindingDraft
-from app.scanners.registry import coverage_status, scan_file
 from app.supply.analyse import scan_project
 from app.verdict.engine import assess_malware_verdict, coverage_ready, infrastructure_status_for
 from app.verdict.plain import coverage_label, infrastructure_label, scanner_summary, verdict_label
@@ -235,7 +235,7 @@ def ensure_admin(session: Session, settings: Settings) -> None:
     if not settings.admin_username or not settings.admin_password:
         return
     if len(settings.admin_password) < 12:
-        raise RuntimeError("SENTINEL_ADMIN_PASSWORD must be at least 12 characters")
+        raise RuntimeError("The administrator password must be at least 12 characters")
     session.add(
         User(
             username=settings.admin_username,
@@ -277,18 +277,21 @@ def store_bytes(settings: Settings, content: bytes) -> tuple[Path, str]:
     return target, digest
 
 
-def run_synthetic(session: Session, user: User, keys: KeyRing, settings: Settings) -> Investigation:
+def run_synthetic(session: Session, user: User, keys: KeyRing, settings: Settings, worker, fresh: bool = False) -> Investigation:
     content = labelled_fixture_bytes()
     assert_approved_sample(content, settings)
-    return _host_analysis(
+    return submit_sandbox(
         session,
         user,
         keys,
         settings,
+        worker,
         content,
         LABELLED_FIXTURE_NAME,
+        fresh=fresh,
         origin="synthetic",
-        title="Synthetic credential and indicator demonstration",
+        title="Practice scan",
+        source="synthetic",
     )
 
 
@@ -402,43 +405,19 @@ def process_url_job(session, job: Job, keys: KeyRing, settings: Settings, worker
             _cleanup_acquisition_staging(staging)
 
 
-def _host_analysis(session, user, keys, settings, content: bytes, filename: str, origin: str, title: str) -> Investigation:
-    investigation = Investigation(
-        public_id=allocate(session, "investigation", "INV"),
-        state="submitted",
-        origin=origin,
-        sandbox_required=False,
-        title=title,
-        submitted_by_id=user.id,
-        analysis_profile="synthetic-host" if origin == "synthetic" else "host",
-    )
-    session.add(investigation)
-    session.flush()
-    record_audit(session, keys, user.username, "investigation.submit", investigation.public_id, "recorded", {"origin": origin})
-    move(investigation, "validating")
-    target, digest = store_bytes(settings, content)
-    evidence = EvidenceItem(
-        public_id=allocate(session, "evidence", "EVD"),
-        investigation_id=investigation.id,
-        original_filename=safe_filename(filename),
-        stored_name=target.parent.name,
-        sha256=digest,
-        size=len(content),
-        file_type=Path(filename).suffix.lstrip("."),
-        source=origin,
-        submitted_by_id=user.id,
-        integrity_status="recorded",
-    )
-    session.add(evidence)
-    session.flush()
-    record_audit(session, keys, user.username, "evidence.store", evidence.public_id, "recorded", {"sha256": digest})
-    move(investigation, "analysing")
-    investigation.started_at = utcnow()
-    _analyse_path(session, investigation, evidence, target, keys, settings, sandbox_text=_sandbox_text(origin))
-    return investigation
-
-
-def submit_sandbox(session, user, keys, settings, worker, content: bytes, filename: str, fresh: bool = False) -> Investigation:
+def submit_sandbox(
+    session,
+    user,
+    keys,
+    settings,
+    worker,
+    content: bytes,
+    filename: str,
+    fresh: bool = False,
+    origin: str = "real",
+    title: str | None = None,
+    source: str = "upload",
+) -> Investigation:
     worker = as_worker(worker, settings)
     filename = safe_filename(filename)
     assert_approved_sample(content, settings)
@@ -448,7 +427,8 @@ def submit_sandbox(session, user, keys, settings, worker, content: bytes, filena
         .join(EvidenceItem, EvidenceItem.investigation_id == Investigation.id)
         .where(
             EvidenceItem.sha256 == digest,
-            Investigation.origin == "real",
+            Investigation.origin == origin,
+            Investigation.sandbox_required.is_(True),
             Investigation.state.notin_(["failed", "cancelled", "blocked_by_security_control"]),
         )
         .order_by(Investigation.id.desc())
@@ -459,9 +439,9 @@ def submit_sandbox(session, user, keys, settings, worker, content: bytes, filena
     investigation = Investigation(
         public_id=allocate(session, "investigation", "INV"),
         state="submitted",
-        origin="real",
+        origin=origin,
         sandbox_required=True,
-        title=filename,
+        title=title or filename,
         submitted_by_id=user.id,
     )
     session.add(investigation)
@@ -486,7 +466,7 @@ def submit_sandbox(session, user, keys, settings, worker, content: bytes, filena
         sha256=digest,
         size=len(content),
         file_type=Path(filename).suffix.lstrip("."),
-        source="upload",
+        source=source,
         submitted_by_id=user.id,
     )
     session.add(evidence)
@@ -571,7 +551,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, wo
                 _fail(session, investigation, keys, "Sandbox export hash does not match the original evidence")
                 job.status = "failed"
                 job.finished_at = utcnow()
-                worker.recover()
+                _record_failed_sandbox_recovery(investigation, worker)
                 return
             drafts = [
                 FindingDraft(
@@ -588,6 +568,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, wo
                     evidence=item.evidence,
                     impact=item.impact,
                     remediation=item.remediation,
+                    intel_refs=list(item.intel_refs or []),
                 )
                 for item in document.findings
             ]
@@ -602,7 +583,7 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, wo
             job.status = "failed"
             job.error = detail
             job.finished_at = utcnow()
-            worker.recover()
+            _record_failed_sandbox_recovery(investigation, worker)
             return
         move(investigation, "restoring_sandbox")
         restored, restore_detail = worker.restore()
@@ -656,16 +637,9 @@ def process_sandbox_job(session, job: Job, keys: KeyRing, settings: Settings, wo
         job.status = "failed"
         job.error = reason
         job.finished_at = utcnow()
-        worker.recover()
+        _record_failed_sandbox_recovery(investigation, worker)
     finally:
         _cleanup_transfer_media(iso_path)
-
-
-def _analyse_path(session, investigation, evidence, path: Path, keys, settings, sandbox_text: str) -> None:
-    executions = scan_file(path, keys.fingerprint, include_external=True)
-    drafts = [finding for execution in executions for finding in execution.findings]
-    status, detail = coverage_status(executions)
-    _persist_analysis(session, investigation, evidence, drafts, executions, status, detail, keys, settings, sandbox_text)
 
 
 def _persist_analysis(session, investigation, evidence, drafts, executions, status, detail, keys, settings, sandbox_text: str) -> None:
@@ -676,8 +650,10 @@ def _persist_analysis(session, investigation, evidence, drafts, executions, stat
     enabled = set(settings_document(session).get("disabled_correlation_rules") or [])
     rule_filter = None if not enabled else {rule for rule in ("CRED-NET-001", "EXEC-REF-001", "SECRET-MULTI-001", "SIGNATURE-PLUS-001", "BEHAV-STATIC-001", "BEHAV-OBS-001") if rule not in enabled}
     correlations = correlate(drafts, rule_filter)
-    techniques = map_findings(drafts)
-    intel_matches = 0
+    behaviour = (detail or {}).get("behaviour")
+    techniques = map_findings(drafts, behaviour)
+    local_intel = match_local_intelligence(session, investigation.id, drafts)
+    intel_matches = int(local_intel.get("match_count") or 0)
     risk = assess(drafts, correlations, intel_matches, status, _policy(settings_document(session)))
     for draft in drafts:
         session.add(
@@ -720,7 +696,11 @@ def _persist_analysis(session, investigation, evidence, drafts, executions, stat
     investigation.risk_band = risk.band
     investigation.risk_explanation = risk.explanation
     investigation.coverage_status = status
-    investigation.coverage_detail = detail | {"attack": techniques}
+    investigation.coverage_detail = detail | {
+        "attack": techniques,
+        "attack_notes": unmapped_notes(drafts, behaviour),
+        "local_intel": local_intel,
+    }
     finding_rows = [
         {
             "scanner_name": item.scanner_name,
@@ -747,7 +727,8 @@ def _persist_analysis(session, investigation, evidence, drafts, executions, stat
     else:
         investigation.infrastructure_status = "unknown"
         investigation.infrastructure_detail = "Snapshot restore has not finished yet."
-    record_coverage_versions(settings.data_dir, (detail or {}).get("scanners") or [])
+    if investigation.sandbox_required:
+        record_coverage_versions(settings.data_dir, (detail or {}).get("scanners") or [])
     move(investigation, "generating_report")
     current_hash = hashlib.sha256(_evidence_path(settings, evidence).read_bytes()).hexdigest()
     investigation.evidence_verified = current_hash == evidence.sha256
@@ -908,12 +889,30 @@ def _coverage_from_export(scanners: list[dict]) -> tuple[str, dict]:
         return "reduced", {"source": "sandbox-export", "scanners": [], "note": "The guest export did not include per-scanner status."}
     unavailable = [item["name"] for item in scanners if item.get("status") == "unavailable" or item.get("available") is False]
     failed = [item["name"] for item in scanners if item.get("status") in {"failed", "timed_out"}]
+    skipped = [
+        item["name"]
+        for item in scanners
+        if item.get("status") == "skipped" and item.get("name") != "sentinel-dynamic"
+    ]
+    degraded = [
+        item["name"]
+        for item in scanners
+        if item.get("status") == "completed" and item.get("error")
+    ]
     builtin_failed = [name for name in failed if str(name).startswith("sentinel-")]
+    required_failed = [name for name in failed if name in {"yara", "clamscan"}]
     dynamic = next((item for item in scanners if item.get("name") == "sentinel-dynamic"), None)
-    dynamic_incomplete = dynamic is None or dynamic.get("status") != "completed" or dynamic.get("executed") is False
-    if builtin_failed or dynamic_incomplete:
+    static_only = bool(
+        dynamic
+        and dynamic.get("status") == "skipped"
+        and "static-only" in str(dynamic.get("error") or "").lower()
+    )
+    dynamic_incomplete = (
+        dynamic is None or dynamic.get("status") != "completed" or dynamic.get("executed") is False
+    ) and not static_only
+    if builtin_failed or required_failed or dynamic_incomplete:
         status = "incomplete"
-    elif unavailable or failed:
+    elif unavailable or failed or skipped or degraded:
         status = "reduced"
     else:
         status = "complete"
@@ -922,6 +921,8 @@ def _coverage_from_export(scanners: list[dict]) -> tuple[str, dict]:
         "scanners": scanners,
         "unavailable": unavailable,
         "failed": failed,
+        "skipped": skipped,
+        "degraded": degraded,
     }
 
 
@@ -946,10 +947,28 @@ def _report_coverage(investigation) -> str:
     return f"{coverage_label(investigation.coverage_status)}. " + " ".join(scanner_summary(item) for item in rows)
 
 
-def _sandbox_text(origin: str) -> str:
-    if origin == "synthetic":
-        return "Sandbox was not used. This is a labelled synthetic demonstration and its isolation controls were not claimed as passed."
-    return "Host analysis path."
+def _record_failed_sandbox_recovery(investigation, worker) -> None:
+    recovery = worker.recover() or {}
+    blocked = bool(recovery.get("blocked"))
+    investigation.sandbox_restored = not blocked
+    status, detail_text = infrastructure_status_for(
+        sandbox_required=True,
+        restored=investigation.sandbox_restored,
+        recovery_blocked=blocked,
+    )
+    investigation.infrastructure_status = status
+    investigation.infrastructure_detail = detail_text
+    if not investigation.malware_verdict:
+        scanners = (investigation.coverage_detail or {}).get("scanners") or []
+        verdict, verdict_detail = assess_malware_verdict(
+            [],
+            scanners,
+            investigation.coverage_status or "not_started",
+            analysis_completed=False,
+            sandbox_required=True,
+        )
+        investigation.malware_verdict = verdict
+        investigation.malware_verdict_detail = verdict_detail
 
 
 def _fail(session, investigation, keys, reason: str) -> None:
@@ -1187,9 +1206,12 @@ def dashboard(session: Session, include_synthetic: bool, worker) -> dict:
     sandbox["worker"] = worker.describe()
     if recovery.get("blocked"):
         sandbox["passed"] = False
-    latest_query = select(Investigation).order_by(Investigation.id.desc()).limit(1)
-    if not include_synthetic:
-        latest_query = latest_query.where(Investigation.origin != "synthetic")
+    latest_query = (
+        select(Investigation)
+        .where(Investigation.state == "completed")
+        .order_by(Investigation.completed_at.desc(), Investigation.id.desc())
+        .limit(1)
+    )
     latest = session.scalar(latest_query)
     latest_result = None
     if latest is not None:
@@ -1293,6 +1315,8 @@ def investigation_detail(session: Session, public_id: str) -> dict | None:
             for item in correlations
         ],
         "attack": (investigation.coverage_detail or {}).get("attack", []),
+        "attack_notes": (investigation.coverage_detail or {}).get("attack_notes", []),
+        "local_intel": (investigation.coverage_detail or {}).get("local_intel"),
         "behaviour": (investigation.coverage_detail or {}).get("behaviour"),
         "reports": [{"public_id": item.public_id, "format": item.fmt, "sha256": item.sha256} for item in reports],
         "sandbox_runs": [{"phase": item.phase, "passed": item.passed, "detail": item.detail, "controls": item.controls} for item in sandbox_runs],

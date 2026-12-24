@@ -14,8 +14,8 @@ from app.ai.analyst import AIUnavailable, explain, health as ai_health
 from app.api.deps import current_user, get_db, require_admin, require_csrf, require_writer
 from app.core.canon import verify_mac
 from app.core.config import get_settings
-from app.core import database as database_module
 from app.core.security import hash_token, new_token, session_expiry, verify_password
+from app.core.readiness import operator_readiness
 from app.core.synthetic_mode import SampleRejected, approved_fixture_catalog, synthetic_only_enabled
 from app.evaluation.lab import evaluate, generate_dataset
 from app.intelligence.attack import load_attack
@@ -38,9 +38,10 @@ from app.models.entities import (
     User,
     utcnow,
 )
-from app.sandbox.recovery import read_recovery_state
+from app.sandbox.recovery import investigations_blocked, read_recovery_state
 from app.worker.registry import get_worker
-from app.scanners.registry import builtin_health, optional_health
+from app.scanners.registry import builtin_health, host_health, optional_health
+from app.worker.signatures import guest_health
 from app.services.platform import (
     approve_baseline,
     create_baseline,
@@ -133,13 +134,12 @@ def _worker():
 @router.get("/health")
 def health(db: Session = Depends(get_db)):
     users = db.scalar(select(func.count()).select_from(User)) or 0
-    return {
-        "status": "ok",
-        "setup_required": users == 0,
-        "database": database_module.database_backend,
-        "synthetic_only": synthetic_only_enabled(),
-        "recovery_blocked": bool(read_recovery_state(get_settings().data_dir).get("blocked")),
-    }
+    payload = operator_readiness(db, get_settings())
+    payload["setup_required"] = users == 0
+    if users == 0 and payload["status"] == "ok":
+        payload["status"] = "degraded"
+        payload["reasons"] = list(payload.get("reasons") or []) + ["Administrator setup is required."]
+    return payload
 
 
 @router.post("/auth/login")
@@ -189,13 +189,25 @@ def dashboard_route(include_synthetic: bool = False, user: User = Depends(curren
     _ = user
     payload = dashboard(db, include_synthetic, _worker())
     payload["scanners"] = [item.__dict__ for item in builtin_health()]
+    payload["host_scanners"] = [item.__dict__ for item in host_health()]
+    payload["guest_scanners"] = guest_health(get_settings().data_dir)
+    payload["readiness"] = operator_readiness(db, get_settings())
     return payload
 
 
 @router.get("/scanners")
 def scanners(user: User = Depends(current_user)):
     _ = user
-    return {"builtin": [item.__dict__ for item in builtin_health()], "optional": [item.__dict__ for item in optional_health()]}
+    host = [item.__dict__ for item in host_health()]
+    return {
+        "builtin": [item.__dict__ for item in builtin_health()],
+        "optional": host,
+        "host": host,
+        "guest": guest_health(get_settings().data_dir),
+        "note": "Host health is this PC. Guest health is the last recorded analysis VM coverage, not a live boot. A recorded binary or version is not detection verification.",
+        "verified": False,
+        "readiness": operator_readiness(None, get_settings()),
+    }
 
 
 @router.get("/investigations")
@@ -225,8 +237,11 @@ def investigations(include_synthetic: bool = True, user: User = Depends(current_
 @router.post("/investigations/synthetic")
 def synthetic(user: User = Depends(require_csrf), writer: User = Depends(require_writer), db: Session = Depends(get_db)):
     _ = user
-    investigation = run_synthetic(db, writer, keyring(), get_settings())
-    return investigation_detail(db, investigation.public_id)
+    settings = get_settings()
+    investigation = run_synthetic(db, writer, keyring(settings), settings, _worker())
+    detail = investigation_detail(db, investigation.public_id)
+    detail["reused"] = bool(getattr(investigation, "reused", False))
+    return detail
 
 
 @router.get("/investigations/fixtures")
@@ -422,11 +437,12 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
     runs = db.scalars(select(SandboxRun).order_by(SandboxRun.id.desc()).limit(20)).all()
     recovery = read_recovery_state(get_settings().data_dir)
     preflight = report.as_dict()
-    if recovery.get("blocked"):
+    if recovery.get("blocked") or investigations_blocked(get_settings().data_dir, get_settings().environment):
         preflight["passed"] = False
     return {
         "preflight": preflight,
         "recovery": recovery,
+        "readiness": operator_readiness(db, get_settings()),
         "worker": worker.describe(),
         "signatures": worker.signature_status(),
         "acquisition": __import__("app.acquisition.status", fromlist=["acquisition_status"]).acquisition_status(),
@@ -434,7 +450,7 @@ def sandbox(user: User = Depends(current_user), db: Session = Depends(get_db)):
             "host_execution": False,
             "guest_only": True,
             "approved_fixtures_only": True,
-            "limitation": "Dynamic checks run only inside the offline analysis VM for approved harmless fixtures. Gitleaks runs in that same offline VM. Trivy was not installed.",
+            "limitation": "Dynamic checks run only inside the offline analysis VM for approved harmless fixtures. Gitleaks runs in that same offline VM. Trivy is wired into the guest scan path. A missing vulnerability database is recorded and coverage stays reduced. Detection is not verified.",
         },
         "runs": [{"phase": row.phase, "passed": row.passed, "detail": row.detail, "controls": row.controls, "created_at": row.created_at.isoformat()} for row in runs],
     }

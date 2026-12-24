@@ -20,6 +20,11 @@ APPROVED_HASHES = {
     "0db7ae564bb55da91ba85c3587793d3d36b581e119f0383b14d5c697578d7b8b",  # demo-fixture.py
     "f43072caf99f65c6f62d3cf671c90265f92cd4e0f405974682cc3713b96b5e36",  # labelled synthetic fixture
 }
+STATIC_ONLY_HASHES = {
+    "bd71d1e2feced77465f8936c57539d1cca1592d6bac9ac2ab3800a4b462355a0",  # quiet-negative.py
+    "d2cd90d141018ad644a89a0fdab9bc7d5c6340e6e45caed65868078d4046603c",  # gitleaks-canary.py
+    "c3688b18c83b156b0e28e011c32500b3dabcbd990961ab0b0d8a2f84e05cd2e7",  # inspect-mismatch.txt
+}
 WORK_ROOT = Path("/tmp/sentinel-dynamic")
 
 
@@ -28,6 +33,8 @@ def analyse_dynamic(source: Path, content: bytes, filename: str) -> tuple[dict, 
     started = time.perf_counter()
     if os.name != "posix" or sys.platform.startswith("win"):
         return _skipped(started, digest, filename, "Dynamic checks run only inside the Linux analysis VM.")
+    if digest in STATIC_ONLY_HASHES:
+        return _skipped(started, digest, filename, "Static-only approved fixture. Dynamic execution was not requested.")
     if digest not in APPROVED_HASHES:
         return _skipped(started, digest, filename, "Only approved harmless fixtures may be executed in the analysis VM.")
     if source.suffix.lower() not in {".py", ".bin", ""} and not filename.endswith(".py"):
@@ -244,7 +251,7 @@ def _empty_record(digest: str, filename: str, *, executed: bool, skipped: bool, 
         "network_sockets": 0,
         "workdir_removed": True,
         "host_execution": False,
-        "approved_hash": digest in APPROVED_HASHES,
+        "approved_hash": digest in APPROVED_HASHES or digest in STATIC_ONLY_HASHES,
         "reliability": ["The Windows host did not execute the sample."],
         "sha256": digest,
         "filename": filename,

@@ -47,7 +47,7 @@ def scan_path(path: Path) -> tuple[list[FindingDraft], bool]:
                 scanner_version=VERSION,
                 rule_id="canary",
                 category="test_indicator",
-                title="SENTINEL synthetic canary",
+                title="Aegis Security synthetic canary",
                 description="This is a harmless test marker used to check that a signature scanner can see file content. It is not malware.",
                 severity="informational",
                 confidence="confirmed",

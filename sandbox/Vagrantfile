@@ -1,9 +1,9 @@
 Vagrant.configure("2") do |config|
   config.vm.box = "bento/ubuntu-24.04"
-  config.vm.hostname = "sentinel-analysis"
+  config.vm.hostname = "AegisSecurity"
   config.vm.synced_folder ".", "/vagrant", disabled: true
   config.vm.provider "virtualbox" do |vb|
-    vb.name = "sentinel-analysis"
+    vb.name = "AegisSecurity"
     vb.memory = 2048
     vb.cpus = 2
     vb.customize ["modifyvm", :id, "--clipboard-mode", "disabled"]

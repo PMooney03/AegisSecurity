@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
-$vm = "sentinel-analysis"
+$vm = "AegisSecurity"
 $passFile = Join-Path $root "data\sandbox\guest.pass"
 $binary = Join-Path $root "data\sandbox\tools\gitleaks-linux\gitleaks"
 $license = Join-Path $root "data\sandbox\tools\gitleaks-linux\LICENSE"

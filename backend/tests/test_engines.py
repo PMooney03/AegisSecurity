@@ -108,7 +108,7 @@ def test_archive_resource_limit(tmp_path: Path):
 def test_evidence_disc_builds_for_a_small_file(tmp_path: Path):
     from app.sandbox.manager import SandboxManager
 
-    payload = SandboxManager("sentinel-analysis", tmp_path).build_iso("demo-fixture.py", b"TOKEN = 'AKIAFAKEFAKEFAKEFAKE'\n")
+    payload = SandboxManager("AegisSecurity", tmp_path).build_iso("demo-fixture.py", b"TOKEN = 'AKIAFAKEFAKEFAKEFAKE'\n")
     assert payload.startswith(b"\x00" * 32768) or b"CD001" in payload[:32768]
     assert b"EVIDENCE.BIN" in payload
     assert b"META.TXT" in payload
@@ -123,7 +123,7 @@ def test_malformed_export_is_rejected():
 def test_sandbox_preflight_parser_does_not_pass_an_open_nic():
     text = '\n'.join(
         [
-            'name="sentinel-analysis"',
+            'name="AegisSecurity"',
             'SnapshotName="clean"',
             'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'CurrentSnapshotName="clean"',
@@ -140,7 +140,7 @@ def test_sandbox_preflight_parser_does_not_pass_an_open_nic():
         item.name: item.status
         for item in evaluate_machine_info(
             parse_machinereadable(text),
-            "sentinel-analysis",
+            "AegisSecurity",
             True,
             "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
             False,
@@ -153,13 +153,13 @@ def test_sandbox_preflight_parser_does_not_pass_an_open_nic():
 def test_isolated_machine_info_passes():
     text = '\n'.join(
         [
-            'name="sentinel-analysis"',
+            'name="AegisSecurity"',
             'SnapshotName="clean"',
             'SnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'CurrentSnapshotName="clean"',
             'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
             'VMState="poweroff"',
-            '"SATA Controller-0-0"="C:\\\\vms\\\\sentinel-analysis.vmdk"',
+            '"SATA Controller-0-0"="C:\\\\vms\\\\AegisSecurity.vmdk"',
             '"SATA Controller-1-0"="none"',
             'nic1="none"',
             'clipboard="disabled"',
@@ -169,7 +169,7 @@ def test_isolated_machine_info_passes():
     )
     controls = evaluate_machine_info(
         parse_machinereadable(text),
-        "sentinel-analysis",
+        "AegisSecurity",
         True,
         "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
         False,
@@ -180,7 +180,7 @@ def test_isolated_machine_info_passes():
 def test_snapshot_file_without_matching_uuid_fails_closed():
     text = '\n'.join(
         [
-            'name="sentinel-analysis"',
+            'name="AegisSecurity"',
             'SnapshotName="clean"',
             'CurrentSnapshotName="clean"',
             'CurrentSnapshotUUID="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"',
@@ -194,7 +194,7 @@ def test_snapshot_file_without_matching_uuid_fails_closed():
     )
     controls = {
         item.name: item.status
-        for item in evaluate_machine_info(parse_machinereadable(text), "sentinel-analysis", True, None, False)
+        for item in evaluate_machine_info(parse_machinereadable(text), "AegisSecurity", True, None, False)
     }
     assert controls["Snapshot identity recorded"] == "fail"
 
@@ -202,7 +202,7 @@ def test_snapshot_file_without_matching_uuid_fails_closed():
 def test_modified_clean_snapshot_state_fails_closed():
     text = '\n'.join(
         [
-            'name="sentinel-analysis"',
+            'name="AegisSecurity"',
             'SnapshotName="clean"',
             'CurrentSnapshotName="clean"',
             'CurrentSnapshotUUID="3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45"',
@@ -218,7 +218,7 @@ def test_modified_clean_snapshot_state_fails_closed():
         item.name: item.status
         for item in evaluate_machine_info(
             parse_machinereadable(text),
-            "sentinel-analysis",
+            "AegisSecurity",
             True,
             "3a7ea5ec-2af4-4cac-80a6-85fe3d9c8d45",
             True,

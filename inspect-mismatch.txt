@@ -1,0 +1,1 @@
+MZ SENTINEL inspect-positive fixture. Harmless header mismatch only. Not an executable.

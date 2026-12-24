@@ -13,6 +13,14 @@ SIGNATURE_SCANNERS = {"clamscan", "yara"}
 ACTIVE = {"low", "medium", "high", "critical"}
 
 
+def _expected_static_only_skip(item: dict) -> bool:
+    return (
+        item.get("name") == "sentinel-dynamic"
+        and item.get("status") == "skipped"
+        and "static-only" in str(item.get("error") or item.get("reason") or "").lower()
+    )
+
+
 def coverage_ready(coverage_detail: dict | None, coverage_status: str | None = None) -> bool:
     scanners = (coverage_detail or {}).get("scanners") or []
     if scanners:
@@ -31,14 +39,20 @@ def assess_malware_verdict(
         return "inconclusive", "Analysis did not complete, so the malware verdict is inconclusive."
     by_name = {str(item.get("name")): item for item in scanners}
     required = REQUIRED_SCANNERS if sandbox_required else {name for name in REQUIRED_SCANNERS if name.startswith("sentinel-") and name != "sentinel-dynamic"}
-    missing_required = [
-        name
-        for name in required
-        if name not in by_name
-        or by_name[name].get("status") in {"failed", "timed_out", "unavailable", "skipped"}
-        or by_name[name].get("available") is False
-        or (name == "sentinel-dynamic" and by_name[name].get("executed") is False)
-    ]
+    missing_required = []
+    for name in required:
+        item = by_name.get(name)
+        if item is None:
+            missing_required.append(name)
+            continue
+        if _expected_static_only_skip(item):
+            continue
+        if (
+            item.get("status") in {"failed", "timed_out", "unavailable", "skipped"}
+            or item.get("available") is False
+            or (name == "sentinel-dynamic" and item.get("executed") is False)
+        ):
+            missing_required.append(name)
     if coverage_status == "incomplete" or missing_required:
         detail = "Required analysis coverage is incomplete"
         if missing_required:

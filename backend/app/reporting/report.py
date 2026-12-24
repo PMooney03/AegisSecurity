@@ -101,7 +101,7 @@ def build_txt(report: ReportInput, key: bytes) -> tuple[str, str]:
         "Analysis limitations": _lines(report.limitations + report.extra_limitations),
         "Sandbox restoration status": report.restoration,
     }
-    body = [f"SENTINEL SECURITY REPORT", f"Origin: {report.origin}", ""]
+    body = [f"AEGIS SECURITY REPORT", f"Origin: {report.origin}", ""]
     if report.origin == "synthetic":
         body.append("This is a synthetic demonstration. It is not a live incident.")
         body.append("")
@@ -119,7 +119,7 @@ def build_html(txt: str) -> str:
     escaped = html.escape(txt)
     return (
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
-        "<title>SENTINEL report</title>"
+        "<title>Aegis Security report</title>"
         "<style>body{font-family:ui-monospace,monospace;background:#0b1016;color:#e7eef6;padding:24px;white-space:pre-wrap}</style>"
         "</head><body>"
         f"{escaped}</body></html>"

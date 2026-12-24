@@ -32,6 +32,7 @@ class ExportFinding(BaseModel):
     evidence: str = Field(default="", max_length=500)
     impact: str = Field(default="", max_length=1000)
     remediation: str = Field(default="", max_length=1000)
+    intel_refs: list[str] = Field(default_factory=list, max_length=20)
 
 
 class ExportScanner(BaseModel):
@@ -373,8 +374,15 @@ class SandboxManager:
         if not copied:
             self.restore()
             return False, copy_detail, None
-        self._install_guest_gitleaks(password)
-        self.runner(
+        rules_ok, rules_detail = self._install_guest_yara_rules(password)
+        if not rules_ok:
+            self.restore()
+            return False, rules_detail, None
+        gitleaks_ok, gitleaks_detail = self._install_guest_gitleaks(password)
+        if not gitleaks_ok:
+            self.restore()
+            return False, gitleaks_detail, None
+        agent_code, agent_output, agent_error = self.runner(
             [
                 "VBoxManage",
                 "guestcontrol",
@@ -394,6 +402,9 @@ class SandboxManager:
                 "/opt/sentinel/analysis_agent/agent.py",
             ]
         )
+        if agent_code != 0:
+            self.restore()
+            return False, redact_text(agent_error or agent_output)[:400] or "Guest analysis agent failed", None
         out_dir = self.data_dir / "sandbox" / "inbox" / iso_path.stem
         out_dir.mkdir(parents=True, exist_ok=True)
         exported = out_dir / "findings.json"
@@ -434,6 +445,8 @@ class SandboxManager:
             return False, "Sandbox export hash does not match the original evidence", None
         if not document.scanners:
             return False, "Sandbox export did not include per-scanner status", None
+        if document.errors:
+            return False, "Sandbox export reported errors: " + "; ".join(document.errors)[:400], None
         if document.behaviour is None:
             return False, "Sandbox export did not include a guest behaviour record", None
         if document.behaviour.host_execution:
@@ -568,12 +581,8 @@ class SandboxManager:
                 return False, redact_text(error or output)[:400] or f"Could not copy {source.name} into the analysis VM"
         return True, "Guest analysis agent copied"
 
-    def _install_guest_gitleaks(self, password: Path) -> None:
-        binary = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks"
-        config = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks.toml"
-        if not binary.is_file():
-            return
-        self.runner(
+    def _guest_mkdir(self, password: Path, destination: str) -> tuple[bool, str]:
+        code, output, error = self.runner(
             [
                 "VBoxManage",
                 "guestcontrol",
@@ -584,10 +593,15 @@ class SandboxManager:
                 "sentinel",
                 "--passwordfile",
                 str(password),
-                "/opt/sentinel/bin",
+                destination,
             ]
         )
-        copied, _output, _error = self.runner(
+        if code != 0:
+            return False, redact_text(error or output)[:400] or f"Could not create {destination} in the analysis VM"
+        return True, destination
+
+    def _guest_copyto(self, password: Path, source: Path, destination: str) -> tuple[bool, str]:
+        code, output, error = self.runner(
             [
                 "VBoxManage",
                 "guestcontrol",
@@ -597,28 +611,90 @@ class SandboxManager:
                 "sentinel",
                 "--passwordfile",
                 str(password),
-                str(binary),
-                "/opt/sentinel/bin/gitleaks",
+                str(source),
+                destination,
             ]
         )
-        if copied != 0:
-            return
-        if config.is_file():
-            self.runner(
+        if code != 0:
+            return False, redact_text(error or output)[:400] or f"Could not copy {source.name} into the analysis VM"
+        return True, destination
+
+    def _install_guest_yara_rules(self, password: Path) -> tuple[bool, str]:
+        rules = ROOT / "sandbox" / "rules" / "sentinel.yar"
+        if not rules.is_file():
+            return False, "YARA rules file is missing on the host"
+        created, detail = self._guest_mkdir(password, "/opt/sentinel/sandbox/rules")
+        if not created:
+            return False, detail
+        copied, copy_detail = self._guest_copyto(password, rules, "/opt/sentinel/sandbox/rules/sentinel.yar")
+        if not copied:
+            return False, copy_detail
+        return True, "YARA rules copied"
+
+    def _install_guest_gitleaks(self, password: Path) -> tuple[bool, str]:
+        binary = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks"
+        config = self.data_dir / "sandbox" / "tools" / "gitleaks-linux" / "gitleaks.toml"
+        copy_detail = "Host Gitleaks copy is absent; guest snapshot copy remains the scan path"
+        if binary.is_file():
+            created, detail = self._guest_mkdir(password, "/opt/sentinel/bin")
+            if not created:
+                return False, detail
+            copied, copy_detail = self._guest_copyto(password, binary, "/opt/sentinel/bin/gitleaks")
+            if not copied:
+                time.sleep(2)
+                copied, copy_detail = self._guest_copyto(password, binary, "/opt/sentinel/bin/gitleaks")
+            if not copied:
+                ready, ready_detail = self._wait_guest_gitleaks_ready(password)
+                if not ready:
+                    return False, copy_detail or ready_detail
+            if config.is_file():
+                config_ok, config_detail = self._guest_copyto(password, config, "/opt/sentinel/bin/gitleaks.toml")
+                if not config_ok:
+                    time.sleep(1)
+                    config_ok, config_detail = self._guest_copyto(password, config, "/opt/sentinel/bin/gitleaks.toml")
+                if not config_ok and not self._guest_file_exists(password, "/opt/sentinel/bin/gitleaks.toml"):
+                    return False, config_detail
+            chmod_ok, chmod_detail = self._chmod_guest_gitleaks(password)
+            if not chmod_ok:
+                ready, ready_detail = self._wait_guest_gitleaks_ready(password)
+                if not ready:
+                    return False, chmod_detail or ready_detail
+        ready, ready_detail = self._wait_guest_gitleaks_ready(password)
+        if not ready:
+            return False, ready_detail or "Guest Gitleaks is not usable after copy"
+        return True, "Gitleaks copied" if binary.is_file() else copy_detail
+
+    def _chmod_guest_gitleaks(self, password: Path) -> tuple[bool, str]:
+        last = "Could not mark guest Gitleaks executable"
+        for attempt in range(2):
+            code, output, error = self.runner(
                 [
                     "VBoxManage",
                     "guestcontrol",
                     self.vm_name,
-                    "copyto",
+                    "run",
                     "--username",
                     "sentinel",
                     "--passwordfile",
                     str(password),
-                    str(config),
-                    "/opt/sentinel/bin/gitleaks.toml",
+                    "--exe",
+                    "/bin/chmod",
+                    "--timeout",
+                    "30000",
+                    "--",
+                    "+x",
+                    "/opt/sentinel/bin/gitleaks",
                 ]
             )
-        self.runner(
+            if code == 0:
+                return True, "Guest Gitleaks marked executable"
+            last = redact_text(error or output)[:400] or last
+            if attempt == 0:
+                time.sleep(1)
+        return False, last
+
+    def _guest_file_exists(self, password: Path, destination: str) -> bool:
+        code, _output, _error = self.runner(
             [
                 "VBoxManage",
                 "guestcontrol",
@@ -629,14 +705,140 @@ class SandboxManager:
                 "--passwordfile",
                 str(password),
                 "--exe",
-                "/bin/chmod",
+                "/usr/bin/test",
                 "--timeout",
-                "30000",
+                "15000",
                 "--",
-                "+x",
-                "/opt/sentinel/bin/gitleaks",
+                "-f",
+                destination,
             ]
         )
+        return code == 0
+
+    def _guest_gitleaks_status(self, password: Path) -> tuple[bool, str]:
+        if not self._guest_file_exists(password, "/opt/sentinel/bin/gitleaks"):
+            return False, "Guest Gitleaks binary is missing after copy"
+        code, output, error = self.runner(
+            [
+                "VBoxManage",
+                "guestcontrol",
+                self.vm_name,
+                "run",
+                "--username",
+                "sentinel",
+                "--passwordfile",
+                str(password),
+                "--exe",
+                "/opt/sentinel/bin/gitleaks",
+                "--timeout",
+                "30000",
+                "--wait-stdout",
+                "--wait-stderr",
+                "--",
+                "version",
+            ]
+        )
+        text = f"{output} {error}".strip()
+        if code != 0:
+            detail = redact_text(text)[:240] or f"exit {code}"
+            return False, f"Guest Gitleaks version check failed: {detail}"
+        if "8." not in text:
+            detail = redact_text(text)[:240] or "no version text"
+            return False, f"Guest Gitleaks version check did not report an 8.x version: {detail}"
+        return True, "Guest Gitleaks 8.x is usable"
+
+    def _wait_guest_gitleaks_ready(self, password: Path, attempts: int = 4) -> tuple[bool, str]:
+        last = "Guest Gitleaks is not usable after copy"
+        for attempt in range(attempts):
+            ready, last = self._guest_gitleaks_status(password)
+            if ready:
+                return True, last
+            if attempt + 1 < attempts:
+                time.sleep(1)
+        return False, last
+
+    def _guest_gitleaks_ready(self, password: Path) -> bool:
+        ready, _detail = self._guest_gitleaks_status(password)
+        return ready
+
+    def apply_offline_signatures(self, files: list[Path]) -> tuple[bool, str]:
+        password = self.data_dir / "sandbox" / "guest.pass"
+        if not password.exists():
+            return False, "Guest export channel is not configured"
+        if not files:
+            return False, "No verified local signature media was supplied"
+        restored, restore_detail = self.restore()
+        if not restored:
+            return False, restore_detail
+        preflight = self.preflight()
+        if not preflight.passed:
+            failed = [item.name for item in preflight.controls if item.mandatory and item.status != "pass"]
+            return False, "Sandbox preflight failed before offline signature copy: " + ", ".join(failed)
+        nic_ok = any(item.name == "Network isolation" and item.status == "pass" for item in preflight.controls)
+        if not nic_ok:
+            return False, "Refusing offline signature copy because the analysis VM network isolation check failed"
+        code, output, error = self.runner(["VBoxManage", "startvm", self.vm_name, "--type", "headless"])
+        if code != 0:
+            self.restore()
+            return False, redact_text(error or output)[:400] or "Could not start the analysis VM"
+        ready, ready_detail = self.wait_for_guest()
+        if not ready:
+            self.restore()
+            return False, ready_detail
+        clam_ok, clam_detail = self._guest_mkdir(password, "/opt/sentinel/clamdb")
+        rules_ok, rules_detail = self._guest_mkdir(password, "/opt/sentinel/sandbox/rules")
+        if not clam_ok or not rules_ok:
+            self.restore()
+            return False, clam_detail if not clam_ok else rules_detail
+        for source in files:
+            suffix = source.suffix.lower()
+            if suffix in {".cvd", ".cld"}:
+                destination = f"/opt/sentinel/clamdb/{source.name}"
+            elif suffix in {".yar", ".yara"}:
+                destination = f"/opt/sentinel/sandbox/rules/{source.name}"
+            else:
+                self.restore()
+                return False, f"Unsupported local signature media: {source.name}"
+            copied, copy_detail = self._guest_copyto(password, source, destination)
+            if not copied:
+                self.restore()
+                return False, copy_detail
+        powered, power_detail = self.power_off()
+        if not powered:
+            self.restore()
+            return False, power_detail
+        taken, take_detail = self._retake_clean_snapshot("Phase 6 offline signature media")
+        if not taken:
+            return False, take_detail
+        return True, "Verified local signature media copied and clean snapshot retaken"
+
+    def _retake_clean_snapshot(self, description: str) -> tuple[bool, str]:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+        fresh = f"clean-phase6-{stamp}"
+        code, output, error = self.runner(["VBoxManage", "snapshot", self.vm_name, "take", fresh, "--description", description])
+        if code != 0:
+            return False, redact_text(error or output)[:400] or "Could not take a new clean snapshot"
+        renamed_old, old_output, old_error = self.runner(["VBoxManage", "snapshot", self.vm_name, "edit", "clean", "--name", f"clean-pre-phase6-{stamp}"])
+        if renamed_old != 0:
+            return False, redact_text(old_error or old_output)[:400] or "Could not rename the previous clean snapshot"
+        renamed_new, new_output, new_error = self.runner(["VBoxManage", "snapshot", self.vm_name, "edit", fresh, "--name", "clean"])
+        if renamed_new != 0:
+            return False, redact_text(new_error or new_output)[:400] or "Could not name the new snapshot clean"
+        listed, listing, list_error = self.runner(["VBoxManage", "snapshot", self.vm_name, "list", "--machinereadable"])
+        if listed != 0:
+            return False, redact_text(list_error or listing)[:400] or "Could not list snapshots after retake"
+        info = parse_machinereadable(listing)
+        uuid = info.get("CurrentSnapshotUUID") or ""
+        record = {
+            "vm": self.vm_name,
+            "recorded": datetime.now(timezone.utc).isoformat(),
+            "listing": listing,
+            "uuid": uuid,
+        }
+        path = self.data_dir / "sandbox" / "clean-snapshot.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+        return True, f"Snapshot clean recorded. UUID {uuid}"
 
     def detach_evidence_medium(self) -> None:
         controller = self._sata_controller()

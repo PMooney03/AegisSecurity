@@ -29,6 +29,7 @@ def client(tmp_path, monkeypatch):
         response = test.post("/api/auth/login", json={"username": "admin", "password": "correct-horse-battery"})
         assert response.status_code == 200, response.text
         test.csrf = {"X-CSRF-Token": response.json()["csrf_token"]}
+        test.data_dir = tmp_path / "data"
         yield test
 
 
@@ -161,3 +162,103 @@ def test_unauthenticated_and_rejected_uploads_do_not_leak_secrets(client: TestCl
     assert rejected.status_code == 403
     assert "password" not in rejected.text.lower()
     assert "guest.pass" not in rejected.text.lower()
+
+
+def test_health_reports_operator_status_without_claiming_ready(client: TestClient):
+    health = client.get("/api/health")
+    assert health.status_code == 200, health.text
+    body = health.json()
+    assert body["status"] in {"ok", "degraded", "blocked", "error"}
+    assert body["synthetic_only"] is True
+    assert body["database_ok"] is True
+    assert "ready_for_analysis" in body
+    assert body["scanners"]["host"]
+    assert all(item["verified"] is False for item in body["scanners"]["host"])
+    assert all(item["verified"] is False for item in body["scanners"]["guest"])
+    assert "not detection verification" in body["verification_note"]
+    assert "inconclusive" in body["coverage_note"]
+    scanners = client.get("/api/scanners")
+    assert scanners.status_code == 200
+    assert scanners.json()["verified"] is False
+    dashboard = client.get("/api/dashboard")
+    assert dashboard.status_code == 200
+    assert dashboard.json()["readiness"]["synthetic_only"] is True
+
+
+def test_blocked_recovery_makes_health_fail_closed(client: TestClient):
+    from app.sandbox.recovery import write_recovery_state
+
+    write_recovery_state(
+        client.data_dir,
+        {
+            "blocked": True,
+            "infrastructure_status": "critical",
+            "reason": "Crash recovery has not verified isolation yet",
+            "preflight_passed": False,
+        },
+    )
+    health = client.get("/api/health").json()
+    assert health["status"] == "blocked"
+    assert health["recovery_blocked"] is True
+    assert health["ready_for_analysis"] is False
+    sandbox = client.get("/api/sandbox").json()
+    assert sandbox["preflight"]["passed"] is False
+    uploaded = client.post(
+        "/api/investigations/upload",
+        files={"file": ("demo-fixture.py", demo_fixture_bytes(), "text/plain")},
+        headers=client.csrf,
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    assert uploaded.json()["state"] == "blocked_by_security_control"
+    assert uploaded.json()["malware_verdict"] == "inconclusive"
+    assert uploaded.json()["infrastructure_status"] == "critical"
+
+
+def test_development_defaults_stay_synthetic_only_and_localhost(monkeypatch):
+    from app.core.config import reset_settings
+    from app.core.readiness import assert_safe_startup
+    from app.core.synthetic_mode import is_approved_sample, synthetic_only_enabled
+
+    monkeypatch.setenv("ENVIRONMENT", "development")
+    monkeypatch.setenv("SENTINEL_SYNTHETIC_ONLY", "false")
+    monkeypatch.setenv("SENTINEL_BIND_HOST", "127.0.0.1")
+    monkeypatch.setenv("SENTINEL_WORKER", "local")
+    reset_settings()
+    assert synthetic_only_enabled() is True
+    assert is_approved_sample(b"unknown-bytes") is False
+    assert_safe_startup()
+
+    monkeypatch.setenv("SENTINEL_BIND_HOST", "0.0.0.0")
+    reset_settings()
+    with pytest.raises(RuntimeError, match="localhost"):
+        assert_safe_startup()
+
+    monkeypatch.setenv("SENTINEL_BIND_HOST", "127.0.0.1")
+    monkeypatch.setenv("SENTINEL_WORKER", "remote")
+    reset_settings()
+    with pytest.raises(RuntimeError, match="Remote analysis"):
+        assert_safe_startup()
+    monkeypatch.setenv("ENVIRONMENT", "test")
+    monkeypatch.setenv("SENTINEL_WORKER", "local")
+    reset_settings()
+
+
+def test_quiet_reduced_coverage_stays_inconclusive():
+    from app.verdict.engine import assess_malware_verdict
+
+    scanners = [
+        {"name": name, "status": "completed", "available": True, "executed": True}
+        for name in (
+            "sentinel-secrets",
+            "sentinel-static",
+            "sentinel-inspect",
+            "sentinel-network",
+            "yara",
+            "clamscan",
+            "sentinel-dynamic",
+        )
+    ]
+    verdict, detail = assess_malware_verdict([], scanners, "reduced", True)
+    assert verdict == "inconclusive"
+    assert "reduced" in detail
+    assert verdict != "no_threats_detected"

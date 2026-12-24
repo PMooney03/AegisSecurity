@@ -1,7 +1,7 @@
 {
   "dataset": "sentinel-attack-subset",
-  "version": "2026.1",
-  "source": "Curated from MITRE ATT&CK Enterprise technique identifiers. This is a subset, not the full corpus.",
+  "version": "2026.2",
+  "source": "Curated from MITRE ATT&CK Enterprise technique identifiers. This is a subset, not the full corpus. Aegis Security reads this file locally and does not query MITRE or any other external intelligence service.",
   "techniques": [
     {
       "id": "T1552",
@@ -20,6 +20,18 @@
       "name": "Command and Scripting Interpreter",
       "tactic": "Execution",
       "url": "https://attack.mitre.org/techniques/T1059/"
+    },
+    {
+      "id": "T1059.001",
+      "name": "PowerShell",
+      "tactic": "Execution",
+      "url": "https://attack.mitre.org/techniques/T1059/001/"
+    },
+    {
+      "id": "T1059.006",
+      "name": "Python",
+      "tactic": "Execution",
+      "url": "https://attack.mitre.org/techniques/T1059/006/"
     },
     {
       "id": "T1071",
@@ -44,6 +56,24 @@
       "name": "Supply Chain Compromise",
       "tactic": "Initial Access",
       "url": "https://attack.mitre.org/techniques/T1195/"
+    },
+    {
+      "id": "T1053.005",
+      "name": "Scheduled Task",
+      "tactic": "Persistence",
+      "url": "https://attack.mitre.org/techniques/T1053/005/"
+    },
+    {
+      "id": "T1547.001",
+      "name": "Registry Run Keys / Startup Folder",
+      "tactic": "Persistence",
+      "url": "https://attack.mitre.org/techniques/T1547/001/"
+    },
+    {
+      "id": "T1562.001",
+      "name": "Disable or Modify Tools",
+      "tactic": "Defense Impairment",
+      "url": "https://attack.mitre.org/techniques/T1562/001/"
     }
   ]
 }

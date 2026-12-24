@@ -35,7 +35,7 @@ if (-not $running) {
     $info = ""
     if (-not $created) {
         $ErrorActionPreference = "Continue"
-        $info = (& VBoxManage showvminfo sentinel-analysis --machinereadable 2>&1 | Out-String)
+        $info = (& VBoxManage showvminfo AegisSecurity --machinereadable 2>&1 | Out-String)
         $ErrorActionPreference = "Stop"
     }
     $alreadyIsolated = ($info -match 'nic1="none"') -and (Test-Path (Join-Path $dest "clean-snapshot.json"))

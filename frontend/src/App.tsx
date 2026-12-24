@@ -6,15 +6,25 @@ import { Shell } from "./layouts/Shell";
 import { AIPage, AnalysisLab, AuditPage, EvidencePage, IncidentsPage, IntegrityPage, IntelligencePage, InvestigationIndex, InvestigationPage, ReportsPage, SandboxPage, SettingsPage, SupplyPage, ValidationPage } from "./pages/Workspaces";
 import { CommandCentre } from "./pages/CommandCentre";
 import { ApiError, api } from "./services/api";
+import { healthLabel } from "./utilities/format";
 
 type Me = { username: string; role: string };
+type Health = { status: string; recovery_blocked?: boolean; ready_for_analysis?: boolean };
 
 export function App() {
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/auth/me"), retry: false });
-  if (me.isLoading) return <div className="grid min-h-full place-items-center text-muted">Connecting to SENTINEL…</div>;
+  const health = useQuery({
+    queryKey: ["health"],
+    queryFn: () => api<Health>("/api/health"),
+    refetchInterval: 10000,
+    retry: false,
+  });
+  if (me.isLoading) return <div className="grid min-h-full place-items-center text-muted">Connecting to Aegis Security…</div>;
   if (me.isError) return <Login onSuccess={() => me.refetch()} />;
+  const reachable = health.isError ? false : health.isLoading ? true : Boolean(health.data);
+  const statusLabel = health.isLoading ? "CHECKING" : healthLabel(health.data?.status, reachable);
   return (
-    <Shell username={me.data!.username} online>
+    <Shell username={me.data!.username} statusLabel={statusLabel}>
       <Routes>
         <Route path="/" element={<CommandCentre />} />
         <Route path="/analysis" element={<AnalysisLab />} />
@@ -59,7 +69,7 @@ function Login({ onSuccess }: { onSuccess: () => void }) {
         <label className="mt-4 block text-xs tracking-[0.14em] text-faint">PASSWORD<input type="password" value={password} onChange={(event) => setPassword(event.target.value)} className="mt-2 w-full rounded-lg border border-line bg-ink px-3 py-2 text-sm tracking-normal text-white" /></label>
         {error && <p className="mt-3 text-sm text-critical">{error}</p>}
         <button className="mt-6 w-full rounded-lg bg-teal py-2 text-sm font-medium text-ink">Sign in</button>
-        <p className="mt-4 text-xs text-faint">The first administrator is created from SENTINEL_ADMIN_PASSWORD. There is no built-in default password.</p>
+        <p className="mt-4 text-xs text-faint">The first administrator is created from the admin password in the local .env file. There is no built-in default password.</p>
       </form>
     </div>
   );

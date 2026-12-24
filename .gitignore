@@ -1,6 +1,15 @@
 .env
 .env.local
+.env.*
+!.env.example
+docker-compose.override.yml
+**/guest.pass
+*.pass
 data/
+data/keys/
+*.pem
+*.p12
+*.pfx
 backend/.venv/
 backend/.pytest_cache/
 backend/**/__pycache__/
@@ -14,6 +23,10 @@ frontend/test-results/
 evaluation/datasets/
 evaluation/results/
 *.log
+*.db
+*.sqlite
+*.sqlite3
+two-vm-architecture.md
 .vagrant/
 sandbox/.vagrant/
 *.iso

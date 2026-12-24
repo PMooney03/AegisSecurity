@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FormEvent, ReactNode, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../services/api";
+import { coveragePlain, findingPlace, scannerLabel, scorePlain, topFindings, verdictPlain } from "../utilities/format";
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -25,15 +26,18 @@ export function AnalysisLab() {
   const [uploadMessage, setUploadMessage] = useState<{ id: string; text: string } | null>(null);
   const [uploadError, setUploadError] = useState("");
   const [fixtureMessage, setFixtureMessage] = useState("");
+  const [fixtureState, setFixtureState] = useState("");
   const [urlMessage, setUrlMessage] = useState<{ id: string; text: string } | null>(null);
   const [urlError, setUrlError] = useState("");
   const [fresh, setFresh] = useState(false);
   const scanners = useGet<any>("scanners", "/api/scanners");
   const fixtures = useGet<any>("fixtures", "/api/investigations/fixtures");
+  const health = useGet<any>("health", "/api/health", 10000);
   const synthetic = useMutation({
     mutationFn: () => api<any>("/api/investigations/synthetic", { method: "POST" }),
     onSuccess: (data) => {
-      setFixtureMessage(`${data.public_id} completed as a synthetic demonstration.`);
+      setFixtureMessage(data.public_id);
+      setFixtureState(data.reused ? "This practice file was already submitted." : `${String(data.state || "").replaceAll("_", " ")}. ${data.block_reason || ""}`.trim());
       client.invalidateQueries();
     },
     onError: (error: Error) => setFixtureMessage(error.message),
@@ -60,94 +64,132 @@ export function AnalysisLab() {
   }
   return (
     <div className="space-y-4">
-      <header>
-        <h1 className="text-2xl">Analysis Laboratory</h1>
-        <p className="text-sm text-muted">This development PC is synthetic-only. Unknown files and public internet URLs are rejected. The approved URL is the localhost fixture. The browser and API do not download that file; the worker fetches it after local reputation checks. Virtual disks still store those bytes on this PC. Defender stays enabled.</p>
-      </header>
-      <Panel title="Submit an approved fixture for sandboxed analysis">
-        <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-3">
-          <input name="file" type="file" className="text-sm" />
-          <button className="rounded-lg bg-teal px-3 py-2 text-sm font-medium text-ink">Submit</button>
-        </form>
-        <label className="mt-3 flex items-center gap-2 text-sm text-muted">
-          <input type="checkbox" checked={fresh} onChange={(event) => setFresh(event.target.checked)} />
-          Request fresh analysis
-        </label>
-        <p className="mt-3 text-sm text-muted">Only demo-fixture.py from this repository is accepted here. The backend rejects any other file even if this form is used. Repeating the same file returns the existing investigation unless a fresh analysis is requested.</p>
-        {uploadMessage && (
-          <p className="mt-3 text-sm text-slate-200">
-            <Link className="text-teal" to={`/investigations/${uploadMessage.id}`}>{uploadMessage.id}</Link> {uploadMessage.text}
+      <section className="space-y-4 rounded-xl border border-line bg-panel p-5">
+        <h1 className="text-2xl">Start here</h1>
+        <p className="text-base leading-7 text-slate-100">Run the practice scan. It sends the approved practice file into the offline analysis VM. The Windows host does not execute it.</p>
+        <button className="rounded-lg bg-teal px-4 py-2 text-sm font-medium text-ink" disabled={synthetic.isPending} onClick={() => synthetic.mutate()}>
+          {synthetic.isPending ? "Running the practice scan…" : "Run the practice scan"}
+        </button>
+        {fixtureMessage && (
+          <p className="text-sm text-slate-200">
+            Practice scan {fixtureState || "queued"}. <Link className="text-teal" to={`/investigations/${fixtureMessage}`}>Open {fixtureMessage}</Link>
           </p>
         )}
-        {uploadError && <p className="mt-3 text-sm text-critical">{uploadError}</p>}
-      </Panel>
-      <Panel title="Submit the localhost fixture URL">
-        <form
-          onSubmit={async (event) => {
-            event.preventDefault();
-            const input = event.currentTarget.elements.namedItem("url") as HTMLInputElement;
-            setUrlError("");
-            try {
-              const result = await api<any>(`/api/investigations/url?fresh=${fresh ? "true" : "false"}`, { method: "POST", body: JSON.stringify({ url: input.value }) });
-              setUrlMessage({ id: result.public_id, text: `${result.state.replaceAll("_", " ")}. ${result.block_reason || ""}`.trim() });
-              client.invalidateQueries();
-            } catch (error) {
-              setUrlMessage(null);
-              setUrlError(error instanceof Error ? error.message : "URL intake failed");
-            }
-          }}
-          className="space-y-3"
-        >
-          <input name="url" defaultValue={fixtures.data?.fixture_url || "http://127.0.0.1:8765/demo-fixture.py"} className="w-full rounded-lg border border-line bg-ink px-3 py-2 text-sm" />
-          <button className="rounded-lg bg-teal px-3 py-2 text-sm font-medium text-ink">Fetch localhost fixture</button>
-        </form>
-        <p className="mt-3 text-sm text-muted">Only {fixtures.data?.fixture_url || "the localhost fixture URL"} is accepted. Public URLs are rejected without a download. An acquisition VM was not built on this PC.</p>
-        {urlMessage && (
-          <p className="mt-3 text-sm text-slate-200">
-            <Link className="text-teal" to={`/investigations/${urlMessage.id}`}>{urlMessage.id}</Link> {urlMessage.text}
-          </p>
-        )}
-        {urlError && <p className="mt-3 text-sm text-critical">{urlError}</p>}
-      </Panel>
-      <Panel title="Synthetic demonstration">
-        <button className="rounded-lg border border-teal px-3 py-2 text-sm text-teal" onClick={() => synthetic.mutate()}>Run labelled fixture</button>
-        {fixtureMessage && <p className="mt-3 text-sm text-slate-200">{fixtureMessage}</p>}
-      </Panel>
-      <Panel title="Scanner availability">
-        <ScannerList data={scanners.data} />
-      </Panel>
+        <p className="text-sm leading-6 text-muted">Unknown files and public web addresses are refused. A finished scan does not mean a file is safe.</p>
+      </section>
+      <details className="rounded-xl border border-line bg-panel p-4">
+        <summary className="cursor-pointer text-sm text-slate-200">Scan an approved file</summary>
+        <div className="mt-3">
+          <form onSubmit={onSubmit} className="flex flex-wrap items-center gap-3">
+            <input name="file" type="file" className="text-sm" />
+            <button className="rounded-lg border border-teal px-3 py-2 text-sm text-teal">Submit</button>
+          </form>
+          <label className="mt-3 flex items-center gap-2 text-sm text-muted">
+            <input type="checkbox" checked={fresh} onChange={(event) => setFresh(event.target.checked)} />
+            Request fresh analysis
+          </label>
+          <p className="mt-3 text-sm text-muted">Only these approved files are accepted: demo-fixture.py, quiet-negative.py, gitleaks-canary.py, and inspect-mismatch.txt. Any other file is rejected. Repeating the same file returns the existing investigation unless a fresh analysis is requested.</p>
+          {health.data && (
+            <p className={`mt-2 text-sm ${health.data.ready_for_analysis ? "text-muted" : "text-amber"}`}>
+              Operator health {health.data.status}. Sandbox analysis {health.data.ready_for_analysis ? "may proceed if isolation preflight also passes" : "stays blocked until recovery and isolation are verified"}.
+              {health.data.recovery_blocked ? ` ${health.data.recovery?.reason || "Crash recovery has not verified isolation."}` : ""}
+            </p>
+          )}
+          {uploadMessage && (
+            <p className="mt-3 text-sm text-slate-200">
+              <Link className="text-teal" to={`/investigations/${uploadMessage.id}`}>{uploadMessage.id}</Link> {uploadMessage.text}
+            </p>
+          )}
+          {uploadError && <p className="mt-3 text-sm text-critical">{uploadError}</p>}
+        </div>
+      </details>
+      <details className="rounded-xl border border-line bg-panel p-4">
+        <summary className="cursor-pointer text-sm text-slate-200">Check the localhost fixture address</summary>
+        <div className="mt-3">
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const input = event.currentTarget.elements.namedItem("url") as HTMLInputElement;
+              setUrlError("");
+              try {
+                const result = await api<any>(`/api/investigations/url?fresh=${fresh ? "true" : "false"}`, { method: "POST", body: JSON.stringify({ url: input.value }) });
+                setUrlMessage({ id: result.public_id, text: `${result.state.replaceAll("_", " ")}. ${result.block_reason || ""}`.trim() });
+                client.invalidateQueries();
+              } catch (error) {
+                setUrlMessage(null);
+                setUrlError(error instanceof Error ? error.message : "URL intake failed");
+              }
+            }}
+            className="space-y-3"
+          >
+            <input name="url" defaultValue={fixtures.data?.fixture_url || "http://127.0.0.1:8765/demo-fixture.py"} className="w-full rounded-lg border border-line bg-ink px-3 py-2 text-sm" />
+            <button className="rounded-lg border border-teal px-3 py-2 text-sm text-teal">Fetch localhost fixture</button>
+          </form>
+          <p className="mt-3 text-sm text-muted">Only {fixtures.data?.fixture_url || "the localhost fixture URL"} is accepted. Public URLs are rejected without a download.</p>
+          {urlMessage && (
+            <p className="mt-3 text-sm text-slate-200">
+              <Link className="text-teal" to={`/investigations/${urlMessage.id}`}>{urlMessage.id}</Link> {urlMessage.text}
+            </p>
+          )}
+          {urlError && <p className="mt-3 text-sm text-critical">{urlError}</p>}
+        </div>
+      </details>
+      <details className="rounded-xl border border-line bg-panel p-4">
+        <summary className="cursor-pointer text-sm text-slate-200">Scanner availability</summary>
+        <div className="mt-3">
+          <ScannerList data={scanners.data} />
+        </div>
+      </details>
     </div>
   );
 }
 
 function ScannerList({ data }: { data: any }) {
   if (!data) return <p className="text-sm text-muted">Checking scanners…</p>;
+  const host = data.host || data.optional || [];
+  const guest = data.guest || [];
   return (
-    <ul className="space-y-1 text-sm">
-      {[...data.builtin, ...data.optional].map((item: any) => (
-        <li key={item.name} className="flex justify-between gap-4">
-          <span className="font-mono">{item.name}</span>
-          <span className={item.available ? "text-teal" : "text-faint"}>{item.available ? item.version || "available" : item.detail}</span>
-        </li>
-      ))}
-    </ul>
+    <div className="space-y-4 text-sm">
+      <p className="text-muted">{data.note || "Host health is this PC. Guest health is the last recorded analysis VM coverage."}</p>
+      <div>
+        <h3 className="mb-2 text-slate-200">Built-in scanners</h3>
+        <ul className="space-y-1">
+          {(data.builtin || []).map((item: any) => (
+            <li key={item.name} className="flex justify-between gap-4">
+              <span>{scannerLabel(item.name)}</span>
+              <span className={item.available ? "text-teal" : "text-faint"}>{item.available ? `${item.version || "present"} · not detection verification` : item.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-2 text-slate-200">Host scanners</h3>
+        <ul className="space-y-1">
+          {host.filter((item: any) => !item.available).map((item: any) => (
+            <li key={`host-${item.name}`} className="flex justify-between gap-4">
+              <span>{scannerLabel(item.name)}</span>
+              <span className="text-faint">Not installed on this PC. Scans use the analysis VM.</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3 className="mb-2 text-slate-200">Analysis VM scanners</h3>
+        <ul className="space-y-1">
+          {guest.map((item: any) => (
+            <li key={`guest-${item.name}`} className="flex justify-between gap-4">
+              <span>{scannerLabel(item.name)}</span>
+              <span className={item.available ? "text-teal" : "text-faint"}>{item.available ? `Working in the analysis VM. Version ${item.version || "recorded"}. A version is not proof of a detection.` : `Unavailable. ${item.detail}`}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
   );
 }
 
-const SCANNER_LABELS: Record<string, string> = {
-  "sentinel-secrets": "Secrets scanner",
-  "sentinel-static": "Static indicator scanner",
-  "sentinel-inspect": "File inspection",
-  "sentinel-network": "Network indicator scanner",
-  yara: "YARA",
-  clamscan: "ClamAV",
-  bandit: "Bandit",
-  gitleaks: "Gitleaks",
-  "sentinel-dynamic": "Dynamic behaviour check",
-};
-
 function scannerSentence(row: any): string {
-  const name = SCANNER_LABELS[row.name] || row.name || "Scanner";
+  const name = scannerLabel(row.name);
   const count = Number(row.finding_count || 0);
   if (row.status === "unavailable") return `${name} did not run because it is not available.`;
   if (row.status === "skipped") return `${name} skipped this sample${row.error ? `: ${row.error}` : "."}`;
@@ -178,45 +220,83 @@ export function InvestigationPage() {
   if (query.isError) return <p className="text-critical">Investigation not available.</p>;
   const item = query.data;
   const waiting = !item.result_ready;
+  const scannedName = item.evidence?.filename || item.title || "an unnamed file";
+  const findings = topFindings(item.findings);
   return (
     <div className="space-y-4">
       <header>
         <p className="font-mono text-xs text-faint">{item.public_id}</p>
-        <h1 className="text-2xl">{item.title}</h1>
+        <h1 className="text-2xl">{scannedName}</h1>
         <p className="text-sm text-muted">
-          {item.state.replaceAll("_", " ")} · {item.origin === "synthetic" ? "Synthetic demonstration" : "Live submission"}
+          {item.origin === "synthetic" ? "Practice run" : "Submitted file"}
         </p>
+        <p className="mt-2 text-sm"><Link className="text-teal" to="/investigations?all=1">All investigations</Link></p>
       </header>
       {item.block_reason && <p className="rounded-lg border border-critical/40 bg-critical/10 px-3 py-2 text-sm">{item.block_reason}</p>}
-      {waiting && (
-        <Panel title="Analysis in progress">
-          <p className="text-sm leading-6 text-slate-300">
-            Waiting for scanner coverage to finish before showing a final result. Scanner status stays hidden until that coverage is recorded, so a scanner does not appear as a false negative while the job is still running.
-          </p>
-        </Panel>
+      <section className="space-y-3 rounded-xl border border-line bg-panel p-5">
+        {waiting ? (
+          <p className="text-base leading-7 text-slate-100">The scan of {scannedName} is still running. Wait until this page says the job finished.</p>
+        ) : (
+          <>
+            <p className={`text-2xl leading-8 ${verdictTone(item.malware_verdict)}`}>{verdictPlain(item.malware_verdict, item.coverage_status)}</p>
+            <p className="text-lg leading-7 text-slate-100">{scorePlain(item.risk_score)}</p>
+            <p className="text-base leading-7 text-amber">{coveragePlain(item.coverage_status)}</p>
+            <p className="text-sm leading-6 text-muted">A finished scan does not mean the file is safe. Click a finding to see the issue.</p>
+          </>
+        )}
+      </section>
+      {!waiting && (
+        <section className="space-y-3 rounded-xl border border-line bg-panel p-5">
+          <h2 className="text-lg text-white">What was found</h2>
+          {findings.length === 0 && <p className="text-sm leading-6 text-muted">No findings were listed. That is not proof the file is safe.</p>}
+          {findings.map((finding: any) => (
+            <details key={finding.public_id} className="rounded-lg border border-line/70 bg-ink/40 p-3">
+              <summary className="cursor-pointer">
+                <span className="text-base text-slate-100">{finding.title}</span>
+                <span className="mt-1 block text-sm text-muted">{findingPlace(finding.file, finding.line, scannedName)}</span>
+              </summary>
+              <div className="mt-3 space-y-2">
+                <p className="text-sm leading-6 text-slate-200">{finding.description}</p>
+                {finding.evidence && (
+                  <p className="text-sm leading-6 text-slate-300">
+                    In the file: <span className="font-mono text-teal">{finding.evidence}</span>
+                  </p>
+                )}
+                {finding.impact && <p className="text-sm leading-6 text-slate-300">{finding.impact}</p>}
+                {finding.remediation && <p className="text-sm leading-6 text-muted">What to do: {finding.remediation}</p>}
+                <p className="text-xs text-faint">Found by {scannerLabel(finding.scanner)}. Priority {finding.severity}.</p>
+                {finding.status !== "duplicate" && (
+                  <button className="text-xs text-teal" onClick={async () => {
+                    await api("/api/incidents", { method: "POST", body: JSON.stringify({ finding_id: finding.public_id, title: finding.title, severity: finding.severity, description: finding.description }) });
+                    client.invalidateQueries();
+                  }}>Create incident</button>
+                )}
+              </div>
+            </details>
+          ))}
+        </section>
       )}
       {!waiting && (
         <>
-          <div className="grid gap-3 md:grid-cols-3">
-            <ResultCard label="Malware verdict" value={item.malware_verdict_label || "Inconclusive"} detail={item.malware_verdict_detail || "The malware verdict is not available yet."} tone={verdictTone(item.malware_verdict)} />
-            <ResultCard label="Analysis coverage" value={item.coverage_label || item.coverage_status} detail={coverageSentence(item)} tone={item.coverage_status === "complete" ? "text-teal" : "text-amber"} />
-            <ResultCard label="Infrastructure status" value={item.infrastructure_label || "Unknown"} detail={item.infrastructure_detail || "Infrastructure status has not been recorded yet."} tone={item.infrastructure_status === "critical" ? "text-critical" : item.infrastructure_status === "healthy" ? "text-teal" : "text-muted"} />
-          </div>
-          <p className="text-sm text-muted">A completed investigation is not a statement that the file is safe. The risk score is supporting detail, not the malware verdict.</p>
-          <Panel title="What the scanners did">
+          <p className="text-xs tracking-[0.14em] text-faint">MORE DETAIL</p>
+          <SecondaryBlock title="The three result labels">
+            <div className="grid gap-3 md:grid-cols-3">
+              <ResultCard label="Malware verdict" value={item.malware_verdict_label || "Inconclusive"} detail={item.malware_verdict_detail || "The malware verdict is not available yet."} tone={verdictTone(item.malware_verdict)} />
+              <ResultCard label="Analysis coverage" value={item.coverage_label || item.coverage_status} detail={coverageSentence(item)} tone={item.coverage_status === "complete" ? "text-teal" : "text-amber"} />
+              <ResultCard label="Infrastructure status" value={item.infrastructure_label || "Unknown"} detail={item.infrastructure_detail || "Infrastructure status has not been recorded yet."} tone={item.infrastructure_status === "critical" ? "text-critical" : item.infrastructure_status === "healthy" ? "text-teal" : "text-muted"} />
+            </div>
+          </SecondaryBlock>
+          <SecondaryBlock title="What the scanners did">
             {(item.scanner_summaries || []).length === 0 && <p className="text-sm text-muted">No scanner status was stored for this investigation.</p>}
             {(item.scanner_summaries || ((item.coverage_detail && item.coverage_detail.scanners) || []).map(scannerSentence)).map((line: string) => (
               <p key={line} className="mb-2 text-sm leading-6 text-slate-200">{line}</p>
             ))}
-          </Panel>
-          <Panel title="Findings">
-            <FindingTable findings={item.findings} onIncident={() => client.invalidateQueries()} />
-          </Panel>
-          <Panel title="Why these findings matter">
+          </SecondaryBlock>
+          <SecondaryBlock title="Why these findings matter">
             {(item.correlations || []).length === 0 && <p className="text-sm text-muted">No correlation rule matched.</p>}
             {(item.correlations || []).map((row: any) => <p key={row.rule_id} className="mb-2 text-sm leading-6">{row.explanation}</p>)}
-          </Panel>
-          <Panel title="Dynamic behaviour">
+          </SecondaryBlock>
+          <SecondaryBlock title="Dynamic behaviour">
             {!item.behaviour && <p className="text-sm text-muted">No guest behaviour record was stored for this investigation.</p>}
             {item.behaviour && (
               <>
@@ -226,29 +306,50 @@ export function InvestigationPage() {
                 {(item.behaviour.reliability || []).map((line: string) => <p key={line} className="mt-2 text-sm leading-6 text-slate-300">{line}</p>)}
               </>
             )}
-          </Panel>
-          <Panel title="Supporting risk score">
+          </SecondaryBlock>
+          <SecondaryBlock title="Supporting risk score">
             <p className="text-sm text-slate-300">{item.risk_score ?? "—"} · {item.risk_band || "not scored"}</p>
             <p className="mt-2 text-sm leading-6 text-slate-300">{item.risk_explanation || "No score has been produced."}</p>
-          </Panel>
-          <Panel title="Evidence">
+          </SecondaryBlock>
+          <SecondaryBlock title="Evidence">
             <p className="text-sm">{item.evidence?.filename || item.title}</p>
             <p className="mt-1 font-mono text-xs text-faint">{item.evidence?.sha256 || "Hash not recorded"}</p>
             <p className="mt-2 text-sm text-muted">{item.evidence_verified ? "Evidence hash verified." : "Evidence hash not verified."} {item.sandbox_restored === null ? "Sandbox restore was not used." : item.sandbox_restored ? "Snapshot restored." : "Snapshot was not restored."}</p>
             {(item.limitations || []).map((line: string) => <p key={line} className="mt-2 text-sm leading-6 text-slate-300">{line}</p>)}
-          </Panel>
-          <Panel title="Related techniques">
-            {(item.attack || []).length === 0 && <p className="text-sm text-muted">No technique in the local dataset matched these categories.</p>}
-            {(item.attack || []).map((row: any) => <p key={row.technique_id} className="text-sm leading-6">{row.technique_id} {row.name}. Tactic: {row.tactic}. Confidence: {row.confidence}.</p>)}
-          </Panel>
-          <Panel title="Reports">
+          </SecondaryBlock>
+          <SecondaryBlock title="Related techniques">
+            <p className="mb-2 text-sm text-muted">Mapped from the local ATT&CK subset only. Aegis Security does not query MITRE or any external intelligence service.</p>
+            {(item.attack || []).length === 0 && <p className="text-sm text-muted">No technique in the local dataset matched these findings or behaviour records.</p>}
+            {(item.attack || []).map((row: any) => (
+              <p key={row.technique_id} className="text-sm leading-6">
+                {row.technique_id} {row.name}. Tactic: {row.tactic}. Confidence: {row.confidence}. Source: {(row.sources || ["finding"]).join(", ")}. {row.statement}
+              </p>
+            ))}
+            {(item.attack_notes || []).map((note: string) => <p key={note} className="mt-2 text-sm leading-6 text-slate-300">{note}</p>)}
+          </SecondaryBlock>
+          <SecondaryBlock title="Local intelligence">
+            <p className="text-sm leading-6 text-slate-300">{item.local_intel?.note || "Local intelligence matching has not been recorded."}</p>
+            <p className="mt-2 text-sm text-muted">Library size: {item.local_intel?.library_size ?? 0}. Matches: {item.local_intel?.match_count ?? 0}. External lookup: {String(Boolean(item.local_intel?.external_lookup))}.</p>
+            {(item.local_intel?.matches || []).map((row: any) => <p key={row.reference} className="mt-2 font-mono text-xs">{row.reference} · {row.source}</p>)}
+          </SecondaryBlock>
+          <SecondaryBlock title="Reports">
             <div className="flex flex-wrap gap-3 text-sm">
+              {(item.reports || []).length === 0 && <p className="text-sm text-muted">No report has been stored for this investigation.</p>}
               {(item.reports || []).map((report: any) => <a key={report.public_id} className="text-teal" href={`/api/reports/${report.public_id}/download`}>{report.format}</a>)}
             </div>
-          </Panel>
+          </SecondaryBlock>
         </>
       )}
     </div>
+  );
+}
+
+function SecondaryBlock({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="rounded-xl border border-line bg-panel p-4">
+      <summary className="cursor-pointer text-sm text-slate-200">{title}</summary>
+      <div className="mt-3">{children}</div>
+    </details>
   );
 }
 
@@ -266,41 +367,6 @@ function ResultCard({ label, value, detail, tone }: { label: string; value: stri
       <div className={`mt-1 text-xl ${tone}`}>{value}</div>
       <p className="mt-2 text-sm leading-6 text-slate-300">{detail}</p>
     </section>
-  );
-}
-
-function FindingTable({ findings, onIncident }: { findings: any[]; onIncident: () => void }) {
-  if (!findings?.length) return <p className="text-sm text-muted">No findings were produced. That is not proof the file is safe.</p>;
-  return (
-    <div className="space-y-4">
-      {findings.map((finding) => (
-        <article key={finding.public_id} className="rounded-lg border border-line/70 bg-ink/40 p-3">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="text-base text-slate-100">{finding.title}</div>
-              <p className="mt-1 text-sm text-muted">
-                Found by {SCANNER_LABELS[finding.scanner] || finding.scanner}. Priority {finding.severity}. Confidence {finding.confidence}.
-                {finding.line ? ` Line ${finding.line}.` : ""}
-              </p>
-            </div>
-          </div>
-          <p className="mt-3 text-sm leading-6 text-slate-300">{finding.description}</p>
-          {finding.impact && <p className="mt-2 text-sm leading-6 text-slate-300">{finding.impact}</p>}
-          {finding.evidence && (
-            <p className="mt-2 text-sm leading-6 text-slate-300">
-              Supporting excerpt: <span className="font-mono text-teal">{finding.evidence}</span>
-            </p>
-          )}
-          {finding.remediation && <p className="mt-2 text-sm leading-6 text-muted">What to do: {finding.remediation}</p>}
-          {finding.status !== "duplicate" && (
-            <button className="mt-3 text-xs text-teal" onClick={async () => {
-              await api("/api/incidents", { method: "POST", body: JSON.stringify({ finding_id: finding.public_id, title: finding.title, severity: finding.severity, description: finding.description }) });
-              onIncident();
-            }}>Create incident</button>
-          )}
-        </article>
-      ))}
-    </div>
   );
 }
 
@@ -391,6 +457,7 @@ export function IntelligencePage() {
     <div className="space-y-4">
       <h1 className="text-2xl">Threat Intelligence</h1>
       <Panel title="Local ATT&CK subset">
+        <p className="mb-2 text-sm text-muted">This page reads the on-disk subset only. It does not download ATT&CK data or send indicators off this PC.</p>
         {(techniques.data || []).map((item) => <p key={item.id} className="text-sm">{item.id} {item.name} · {item.tactic}</p>)}
       </Panel>
       <Panel title="IOC library">
@@ -471,7 +538,13 @@ export function SandboxPage() {
       </Panel>
       <Panel title="Dynamic analysis and extra scanners">
         <p className="text-sm leading-6 text-slate-300">Approved fixtures may run only inside the offline analysis VM. The Windows host does not execute samples. Snapshot restore remains mandatory after every run.</p>
-        <p className="mt-2 text-sm text-muted">Gitleaks 8.30.1 is installed in the offline analysis VM with the official default rules. Trivy was not installed. The analysis VM still has no network adapter.</p>
+        <p className="mt-2 text-sm text-muted">Gitleaks 8.30.1 is installed in the offline analysis VM with the official default rules. Trivy 0.77.0 is on the guest scan path with a local vulnerability database. A quiet Trivy result is not verified detection. Aegis Security remains limited and still in progress. The analysis VM still has no network adapter.</p>
+        {query.data?.readiness && (
+          <p className="mt-2 text-sm text-muted">
+            Health {query.data.readiness.status}. Sandbox analysis {query.data.readiness.ready_for_analysis ? "may proceed if preflight also passes" : "stays blocked"}.
+            Quiet results with reduced coverage stay inconclusive.
+          </p>
+        )}
       </Panel>
       <Panel title="Signature maintenance">
         <p className="text-sm leading-6 text-slate-300">{query.data?.signatures?.limitation || "Signature updates stay offline. The analysis VM is not given a network adapter."}</p>
@@ -658,11 +731,19 @@ export function ValidationPage() {
 }
 
 export function InvestigationIndex() {
+  const [params] = useSearchParams();
   const query = useGet<any[]>("investigations", "/api/investigations?include_synthetic=true");
+  if (query.isLoading) return <p className="text-muted">Opening the latest result…</p>;
+  if (query.isError) return <p className="text-critical">Investigations could not be loaded.</p>;
+  const rows = query.data || [];
+  if (params.get("all") !== "1" && rows[0]) return <Navigate to={`/investigations/${rows[0].public_id}`} replace />;
   return (
     <div className="space-y-3">
       <h1 className="text-2xl">Investigations</h1>
-      {(query.data || []).map((item) => (
+      {rows.length === 0 && (
+        <p className="text-sm text-muted">No result yet. <Link className="text-teal" to="/analysis">Run the practice scan</Link>.</p>
+      )}
+      {rows.map((item) => (
         <Link key={item.public_id} to={`/investigations/${item.public_id}`} className="block rounded-xl border border-line bg-panel px-4 py-3 hover:border-teal">
           <div className="flex justify-between gap-3"><span>{item.title}</span><span className="text-xs text-teal">Open</span></div>
           <div className="mt-1 flex justify-between gap-3 text-xs text-faint"><span>{item.public_id} · {item.origin} · {item.state.replaceAll("_", " ")}</span><span className="text-amber">{item.malware_verdict ? item.malware_verdict.replaceAll("_", " ") : item.risk_band || item.state}</span></div>

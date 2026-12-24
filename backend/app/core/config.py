@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     sentinel_fingerprint_key: str = ""
     sentinel_ollama_url: str = "http://127.0.0.1:11434"
     sentinel_ollama_model: str = "llama3.2"
-    sentinel_sandbox_vm: str = "sentinel-analysis"
+    sentinel_sandbox_vm: str = "AegisSecurity"
     sentinel_max_upload_mb: int = 50
     sentinel_synthetic_only: bool = True
     sentinel_worker: str = "local"

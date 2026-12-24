@@ -30,7 +30,7 @@ services:
       SENTINEL_BASELINE_KEY: ${SENTINEL_BASELINE_KEY:-}
       SENTINEL_FINGERPRINT_KEY: ${SENTINEL_FINGERPRINT_KEY:-}
       SENTINEL_OLLAMA_URL: ${SENTINEL_OLLAMA_URL:-http://host.docker.internal:11434}
-      SENTINEL_SANDBOX_VM: ${SENTINEL_SANDBOX_VM:-sentinel-analysis}
+      SENTINEL_SANDBOX_VM: ${SENTINEL_SANDBOX_VM:-AegisSecurity}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:

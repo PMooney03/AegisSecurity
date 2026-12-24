@@ -173,15 +173,17 @@ def test_signature_maintenance_does_not_download(tmp_path: Path):
     assert "does not download" in result["limitation"]
 
 
-def test_synthetic_investigation_exposes_three_result_fields(client: TestClient):
-    created = client.post("/api/investigations/synthetic", headers=client.csrf)
-    assert created.status_code == 200, created.text
-    body = created.json()
+def test_synthetic_investigation_exposes_three_result_fields(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    from practice_support import complete_practice_scan
+
+    body = complete_practice_scan(client, monkeypatch)
     assert body["coverage_ready"] is True
     assert body["result_ready"] is True
     assert body["malware_verdict"] in {"suspicious", "inconclusive", "malicious", "no_threats_detected"}
     assert body["coverage_status"]
-    assert body["infrastructure_status"] == "not_applicable"
+    assert body["sandbox_required"] is True
+    assert body["sandbox_restored"] is True
+    assert body["infrastructure_status"] in {"healthy", "degraded", "critical"}
     assert body["scanner_summaries"]
     assert all(" · " not in line and "detection" not in line for line in body["scanner_summaries"])
     report = next(item for item in body["reports"] if item["format"] == "txt")

@@ -22,7 +22,7 @@ META_CANDIDATES = [Path("/mnt/evidence/meta.json"), Path("/opt/sentinel/inbox/me
 def _scanner_record(execution) -> dict:
     status = execution.status if execution.status in {"completed", "unavailable", "skipped", "timed_out", "failed"} else "failed"
     available = status != "unavailable"
-    executed = status in {"completed", "timed_out", "failed", "skipped"}
+    executed = status in {"completed", "timed_out", "failed"}
     findings = list(execution.findings or [])
     return {
         "name": execution.name,
@@ -114,6 +114,7 @@ def main() -> int:
                         "evidence": finding.evidence,
                         "impact": finding.impact,
                         "remediation": finding.remediation,
+                        "intel_refs": list(finding.intel_refs or []),
                     }
                 )
         behaviour, dynamic_scanner, dynamic_findings = analyse_dynamic(source, content, filename)
